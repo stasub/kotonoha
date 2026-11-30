@@ -315,12 +315,36 @@ html{scroll-padding-top:64px}
 .search-foot{margin:0;font-size:11px;line-height:1.7;color:var(--muted)}
 @media(max-width:700px){.search-panel{padding:15px;gap:10px}.search-head h2{font-size:19px}.search-dialog{max-height:90dvh}.search-panel{max-height:90dvh}.search-hit{padding:8px 10px}}
 @media print{.search-dialog{display:none!important}}
+/* v1.2u: モバイルの保存・同期表示が折り返すたびにヘッダーの高さが変わり、
+   執筆中の紙面が上下に移動するのを防ぐ。表示領域を独立した固定行にする。
+   文字列は省略せず、長い警告は表示領域内でスクロール可能。 */
+@media screen and (max-width:700px){
+ .topbar{display:grid;grid-template-columns:minmax(0,1fr) 100px 100px;column-gap:6px;row-gap:6px;align-items:center}
+ .topbar .brand{grid-column:1;grid-row:1;min-width:0;gap:6px}
+ .topbar .brand-mark{flex:none}
+ .topbar .brand strong{overflow-wrap:anywhere}
+ .top-actions{display:contents}
+ #cloudOpen{grid-column:2;grid-row:1}
+ #cloudSyncNow{grid-column:3;grid-row:1}
+ .topbar #cloudOpen,.topbar #cloudSyncNow{padding:7px 6px}
+ .topbar .save-status{display:block;min-width:0;box-sizing:border-box;height:48px;min-height:48px;max-height:48px;line-height:16px;overflow:auto;overflow-wrap:anywhere;align-self:start;overscroll-behavior:contain}
+ #cloudStatus{grid-column:1/3;grid-row:2}
+ #saveState{grid-column:3;grid-row:2}
+}
+@media screen and (max-width:360px){
+ .topbar{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .topbar .brand{grid-column:1/-1;grid-row:1}
+ #cloudOpen{grid-column:1;grid-row:2}
+ #cloudSyncNow{grid-column:2;grid-row:2}
+ #cloudStatus{grid-column:1;grid-row:3}
+ #saveState{grid-column:2;grid-row:3}
+}
 </style>
 </head>
 <body>
 <header class="topbar">
   <div class="brand"><span class="brand-mark">文</span><span><strong>ことのは帖</strong><small>小説を書く、小さな書斎</small></span></div>
-  <div class="top-actions"><span class="trial-tag">固定紙面テスト v1.2t</span><button type="button" id="cloudOpen" class="subtle" title="クラウド同期を設定">☁ 同期を設定</button><button type="button" id="cloudSyncNow" class="subtle" title="画面を再読み込みせず同期">↻ 今すぐ同期</button><span id="cloudStatus" class="save-status" aria-live="polite">クラウド未接続</span><span id="saveState" class="save-status" aria-live="polite">保存準備中</span><button id="backupTop" class="subtle" title="全作品をバックアップ">バックアップ</button></div>
+  <div class="top-actions"><span class="trial-tag">同期表示安定化 v1.2u</span><button type="button" id="cloudOpen" class="subtle" title="クラウド同期を設定">☁ 同期を設定</button><button type="button" id="cloudSyncNow" class="subtle" title="画面を再読み込みせず同期">↻ 今すぐ同期</button><span id="cloudStatus" class="save-status" aria-live="polite">クラウド未接続</span><span id="saveState" class="save-status" aria-live="polite">保存準備中</span><button id="backupTop" class="subtle" title="全作品をバックアップ">バックアップ</button></div>
 </header>
 <div class="notice" id="safetyBanner"><strong>大事な原稿はまだ入力しないでね。</strong> この版は暗号化同期の検証用です。端末内データは暗号化されません。本番原稿はまだ入力しないでね。<button id="noticeClose" title="この案内を閉じる" aria-label="案内を閉じる">×</button></div>
 <div class="app-layout">
