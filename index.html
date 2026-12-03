@@ -349,7 +349,7 @@ html{scroll-padding-top:64px}
 <body>
 <header class="topbar">
   <div class="brand"><span class="brand-mark">文</span><span><strong>ことのは帖</strong><small>小説を書く、小さな書斎</small></span></div>
-  <div class="top-actions"><span class="trial-tag">横揺れ対策 v1.2v</span><button type="button" id="cloudOpen" class="subtle" title="クラウド同期を設定">☁ 同期を設定</button><button type="button" id="cloudSyncNow" class="subtle" title="画面を再読み込みせず同期">↻ 今すぐ同期</button><span id="cloudStatus" class="save-status" aria-live="polite">クラウド未接続</span><span id="saveState" class="save-status" aria-live="polite">保存準備中</span><button id="backupTop" class="subtle" title="全作品をバックアップ">バックアップ</button></div>
+  <div class="top-actions"><span class="trial-tag">選択・PDF句読点修正 v1.2w</span><button type="button" id="cloudOpen" class="subtle" title="クラウド同期を設定">☁ 同期を設定</button><button type="button" id="cloudSyncNow" class="subtle" title="画面を再読み込みせず同期">↻ 今すぐ同期</button><span id="cloudStatus" class="save-status" aria-live="polite">クラウド未接続</span><span id="saveState" class="save-status" aria-live="polite">保存準備中</span><button id="backupTop" class="subtle" title="全作品をバックアップ">バックアップ</button></div>
 </header>
 <div class="notice" id="safetyBanner"><strong>大事な原稿はまだ入力しないでね。</strong> この版は暗号化同期の検証用です。端末内データは暗号化されません。本番原稿はまだ入力しないでね。<button id="noticeClose" title="この案内を閉じる" aria-label="案内を閉じる">×</button></div>
 <div class="app-layout">
@@ -1449,10 +1449,15 @@ function halfPanPosition(){
  return [window.scrollX,window.scrollY,vp.scrollLeft,vp.scrollTop];
 }
 function halfPanMoved(before){return halfPanPosition().some((v,i)=>Math.abs(v-before[i])>2)}
+// v1.2w: ネイティブ側がタップで選択を解除しても、ハンドルによる範囲変更とは区別する。
+function selectionRangeAdjusted(el,rec){
+ return el.selectionStart!==el.selectionEnd &&
+  (el.selectionStart!==rec.selectionStart||el.selectionEnd!==rec.selectionEnd);
+}
 function wireHalfTouchSelect(el){
  let press=null,lastTap=null,gen=0,sel=null;
  const touchy=e=>e.pointerType==='touch'||e.pointerType==='pen';
- const release=()=>{gen++;sel=null;el._wordSelHold=0};
+ const release=()=>{gen++;sel=null;lastTap=null;el._wordSelHold=0};
  for(const ev of ['beforeinput','input','compositionstart','cut','paste','drop'])el.addEventListener(ev,release);
  el.addEventListener('keydown',e=>{if(e.key==='Backspace'||e.key==='Delete'||e.key==='Enter'||(e.key.length===1&&!e.metaKey&&!e.ctrlKey))release()});
  const wordAt=pos=>{
@@ -1494,6 +1499,7 @@ function wireHalfTouchSelect(el){
   try{if(document.activeElement!==el)el.focus({preventScroll:true});el.setSelectionRange(r.start,r.end)}catch(_){return false}
   rememberNativeRange(el);syncNativeVisual(el);
   sel={start:r.start,end:r.end,value:el.value,gen};
+  el._kotoReleaseTap=null;
   el._wordSelHold=performance.now()+900;
   [60,250,600].forEach(d=>setTimeout(reapply,d));
   return true;
@@ -1530,7 +1536,8 @@ function wireHalfTouchSelect(el){
  },{passive:true});
  el.addEventListener('pointercancel',cancelHalfPress);
  el.addEventListener('touchcancel',cancelHalfPress,{passive:true});
- el.addEventListener('scroll',()=>{if(press)cancelHalfPress()},{passive:true});
+ // textarea内部のスクロールはネイティブキャレットとresetScrollによるものもある。
+ // 指の移動・pointercancel・外側のpanで判定し、内部scrollだけでタップを捨てない。
  // iOS が pointerup を消費しても、離した指で長押しが発火し続けないようにする。
  el.addEventListener('touchend',()=>{const rec=press;if(rec&&!rec.fired)setTimeout(()=>{if(press===rec)cancelHalfPress()},0)},{passive:true});
  el.addEventListener('pointerup',e=>{
@@ -1540,11 +1547,21 @@ function wireHalfTouchSelect(el){
   if(halfPanMoved(rec.pan)){lastTap=null;return;}
   if(rec.fired){lastTap=null;el._wordSelHold=performance.now()+900;return} // 旧選択フラグとの互換
   const now=performance.now();
+  if(now-rec.downAt>450||Math.hypot(e.clientX-rec.x,e.clientY-rec.y)>9){lastTap=null;return;}
+  // 2回目のpointerdownの時点でiOSが範囲を選択していても、直前の短いタップとの組を認識する。
+  if(rec.index!==null&&lastTap&&now-lastTap.time<330&&Math.hypot(e.clientX-lastTap.x,e.clientY-lastTap.y)<24&&rec.index===lastTap.index){
+   const triple=lastTap.count===2;
+   if(pick(rec.index,triple)){
+    lastTap=triple?null:{time:now,x:e.clientX,y:e.clientY,index:rec.index,count:2};
+    return;
+   }
+   lastTap=null;return;
+  }
   if(rec.wasSelected){
    // 選択ハンドルの微調整や長押しを、単発タップと誤認しない。
    // 移動・スクロール・長い接触ならネイティブの選択調整を優先する。
    if(now-rec.downAt>450||Math.hypot(e.clientX-rec.x,e.clientY-rec.y)>8||
-      el.selectionStart!==rec.selectionStart||el.selectionEnd!==rec.selectionEnd||
+      selectionRangeAdjusted(el,rec)||
       Math.abs(window.scrollY-rec.scrollY)>2||Math.abs($('paperViewport').scrollTop-rec.scrollTop)>2){
     lastTap=null;return;
    }
@@ -1553,11 +1570,6 @@ function wireHalfTouchSelect(el){
    try{el.setSelectionRange(rec.caret,rec.caret);rememberedNativeSelection=null;syncNativeVisual(el)}catch(_){}
    lastTap={time:now,x:e.clientX,y:e.clientY,index:rec.index,count:1};
    return;
-  }
-  if(rec.index!==null&&lastTap&&now-lastTap.time<330&&Math.hypot(e.clientX-lastTap.x,e.clientY-lastTap.y)<24&&rec.index===lastTap.index){
-   const triple=lastTap.count===2;
-   lastTap=triple?null:{time:now,x:e.clientX,y:e.clientY,index:rec.index,count:2};
-   pick(rec.index,triple);return;
   }
   lastTap={time:now,x:e.clientX,y:e.clientY,index:rec.index,count:1};
  });
@@ -1902,22 +1914,24 @@ function kotoPdfStandardInk(font){
  const ref=kotoPdfPunctuationStamp('漢',font);
  if(!ref)return null;
  const center=ref.canvas.width/(2*ref.scale);
- return {right:(ref.x+ref.w)/ref.scale-center,top:ref.y/ref.scale-center};
+ return {right:(ref.x+ref.w)/ref.scale-center,top:ref.y/ref.scale-center,bottom:(ref.y+ref.h)/ref.scale-center};
 }
-function kotoPdfVerticalGlyph(ctx,original,x,y,faceSize,cellW,cellH,bookMode=false){
+function kotoPdfVerticalGlyph(ctx,original,x,y,faceSize,cellW,cellH,bookMode=false,hanging=false){
  const raw=String(original),normalized=raw.replace(/[\uFE0E\uFE0F]/g,'');
  const ch=['。','｡','、','‼','⁉','⁈','⁇'].includes(normalized)?normalized:raw;
- if(ch==='。'||ch==='｡'||ch==='、'){
+ if(ch==='。'||ch==='｡'||ch==='、'||(hanging&&HANG_PUNCT.test(ch))){
   const stamp=kotoPdfPunctuationStamp(ch,ctx.font);
   if(stamp){
    const ink=kotoPdfStandardInk(ctx.font);
    const width=stamp.w/stamp.scale,height=stamp.h/stamp.scale;
    // 句読点の右端を「漢」の右端に、上端を「漢」の上端に揃える。
-   const right=x+(ink?ink.right:faceSize*.40);
-   const top=y+(ink?ink.top:-faceSize*.44);
+   // v1.2w: ぶら下げは最後の通常文字の中心を基準に、その字面の右下の外側へ。
+   // 通常の句読点の右上配置は従来どおり。
+   const right=x+(ink?ink.right:faceSize*.40)+(hanging?width*.78:0);
+   const top=hanging?y+(ink?ink.bottom:faceSize*.44)-height*.18:y+(ink?ink.top:-faceSize*.44);
    ctx.drawImage(stamp.canvas,stamp.x,stamp.y,stamp.w,stamp.h,
     right-width,top,width,height);
-  }else{ctx.fillText(ch,x+faceSize*.22,y-faceSize*.24)}
+  }else{ctx.fillText(ch,x+faceSize*(hanging?.48:.22),y+faceSize*(hanging?.55:-.24))}
   return;
  }
  const pair=({'‼':'!!','⁉':'!?','⁈':'?!','⁇':'??'})[ch];
@@ -1983,8 +1997,9 @@ function kotoPdfDrawBook(ctx,work,preset,lines,pageNum,total){
    ctx.font=`${f}px "Yu Mincho","Hiragino Mincho ProN","Noto Serif CJK JP",serif`;
    ctx.fillStyle='#302720';
    // Hanging punctuation (if the active kinsoku algorithm adds one character).
-   const yy=row>=s.rows?s.top+stepY*(s.rows-.2):y;
-   kotoPdfVerticalGlyph(ctx,ch,x,yy,f,stepX,stepY,true);
+   const hanging=row===s.rows&&HANG_PUNCT.test(ch);
+   const yy=hanging?s.top+stepY*(s.rows-.5):y;
+   kotoPdfVerticalGlyph(ctx,ch,x,yy,f,stepX,stepY,true,hanging);
   }
   kotoPdfRuby(ctx,work,line,x,s.top+stepY*.5,stepY,f);
  }
@@ -2009,7 +2024,8 @@ function kotoPdfDrawManu(ctx,work,preset,lines,pageNum,total){
   for(let row=0;row<chars.length;row++){
    ctx.font=`${f}px "Yu Mincho","Hiragino Mincho ProN","Noto Serif CJK JP",serif`;
    const yy=s.top+cellH*(Math.min(row,19)+.5);
-   kotoPdfVerticalGlyph(ctx,chars[row],x+cellW*.5,yy,f,cellW,cellH);
+   const hanging=row===20&&HANG_PUNCT.test(chars[row]);
+   kotoPdfVerticalGlyph(ctx,chars[row],x+cellW*.5,yy,f,cellW,cellH,false,hanging);
   }
   kotoPdfRuby(ctx,work,line,x+cellW*.5,s.top+cellH*.5,cellH,f);
  }
@@ -2315,10 +2331,20 @@ if(nativeInPlace){
    }
    if(!rec||rec.id!==e.pointerId||activeStyle==='manu')return;
    const now=performance.now();
+   if(now-rec.downAt>450||Math.hypot(e.clientX-rec.x,e.clientY-rec.y)>9){lastBookTap=null;return;}
+   if(rec.glyphIndex!==null&&lastBookTap&&now-lastBookTap.time<330&&
+      Math.hypot(e.clientX-lastBookTap.x,e.clientY-lastBookTap.y)<24&&
+      rec.glyphIndex===lastBookTap.glyphIndex){
+    // 2回目=語句選択、3回目=段落(改行から改行まで)選択
+    const triple=lastBookTap.count===2;
+    lastBookTap=triple?null:{time:now,x:e.clientX,y:e.clientY,glyphIndex:rec.glyphIndex,count:2};pendingBookTap=null;
+    if(triple)selectBookParagraph(rec.glyphIndex);else selectBookWord(e.clientX,e.clientY,rec.glyphIndex);
+    return;
+   }
    if(rec.wasSelected){
     // 短い単発タップだけを選択解除扱いにする。長押しや端のドラッグは元の選択範囲を優先。
     if(now-rec.downAt>450||Math.hypot(e.clientX-rec.x,e.clientY-rec.y)>8||
-       t.selectionStart!==rec.selectionStart||t.selectionEnd!==rec.selectionEnd||
+       selectionRangeAdjusted(t,rec)||
        Math.abs(window.scrollY-rec.scrollY)>2||Math.abs($('paperViewport').scrollTop-rec.scrollTop)>2){
      lastBookTap=null;return;
     }
@@ -2330,15 +2356,6 @@ if(nativeInPlace){
     requestAnimationFrame(()=>{
      if(serial===bookTouchSerial&&!lastSel&&!nativeComposing.has(t)&&!nativePending.has(t))selectBookCaretAt(rec.index);
     });
-    return;
-   }
-   if(rec.glyphIndex!==null&&lastBookTap&&now-lastBookTap.time<330&&
-      Math.hypot(e.clientX-lastBookTap.x,e.clientY-lastBookTap.y)<24&&
-      rec.glyphIndex===lastBookTap.glyphIndex){
-    // 2回目=語句選択、3回目=段落(改行から改行まで)選択
-    const triple=lastBookTap.count===2;
-    lastBookTap=triple?null:{time:now,x:e.clientX,y:e.clientY,glyphIndex:rec.glyphIndex,count:2};pendingBookTap=null;
-    if(triple)selectBookParagraph(rec.glyphIndex);else selectBookWord(e.clientX,e.clientY,rec.glyphIndex);
     return;
    }
    lastBookTap={time:now,x:e.clientX,y:e.clientY,glyphIndex:rec.glyphIndex,count:1};
