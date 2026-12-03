@@ -349,7 +349,7 @@ html{scroll-padding-top:64px}
 <body>
 <header class="topbar">
   <div class="brand"><span class="brand-mark">文</span><span><strong>ことのは帖</strong><small>小説を書く、小さな書斎</small></span></div>
-  <div class="top-actions"><span class="trial-tag">選択・PDF句読点修正 v1.2w</span><button type="button" id="cloudOpen" class="subtle" title="クラウド同期を設定">☁ 同期を設定</button><button type="button" id="cloudSyncNow" class="subtle" title="画面を再読み込みせず同期">↻ 今すぐ同期</button><span id="cloudStatus" class="save-status" aria-live="polite">クラウド未接続</span><span id="saveState" class="save-status" aria-live="polite">保存準備中</span><button id="backupTop" class="subtle" title="全作品をバックアップ">バックアップ</button></div>
+  <div class="top-actions"><span class="trial-tag">PCマウス選択修正 v1.2x</span><button type="button" id="cloudOpen" class="subtle" title="クラウド同期を設定">☁ 同期を設定</button><button type="button" id="cloudSyncNow" class="subtle" title="画面を再読み込みせず同期">↻ 今すぐ同期</button><span id="cloudStatus" class="save-status" aria-live="polite">クラウド未接続</span><span id="saveState" class="save-status" aria-live="polite">保存準備中</span><button id="backupTop" class="subtle" title="全作品をバックアップ">バックアップ</button></div>
 </header>
 <div class="notice" id="safetyBanner"><strong>大事な原稿はまだ入力しないでね。</strong> この版は暗号化同期の検証用です。端末内データは暗号化されません。本番原稿はまだ入力しないでね。<button id="noticeClose" title="この案内を閉じる" aria-label="案内を閉じる">×</button></div>
 <div class="app-layout">
@@ -1063,7 +1063,7 @@ function updateBookHandles(state,layout,rows,preview){
  const hs=ensureBookHandles();if(!hs)return;
  const hide=()=>hs.forEach(h=>h.classList.remove('on'));
  const book=$('bookEditor');
- if(!state.focused||state.start===state.end||nativeComposing.has(book)){hide();return}
+ if(!state.focused||state.start===state.end||nativeComposing.has(book)||book._kotoMouseRange){hide();return}
  const sr=$('bookSurface').getBoundingClientRect();
  const lines=preview.querySelectorAll(':scope > .editor-line');
  const rectAt=idx=>{
@@ -1505,7 +1505,7 @@ function wireHalfTouchSelect(el){
   return true;
  };
  el.addEventListener('pointerdown',e=>{
-  if(!touchy(e))return;
+  if(!touchy(e)){if(e.pointerType==='mouse')release();return;}
   // v1.2k: 直前の語句選択を解除するタップは、次のダブルタップの「1回目」に数えない。
   // Safariのネイティブ選択も検知する。遅延した再選択タイマーは世代番号で無効化。
   const wasSelected=!!sel||el.selectionStart!==el.selectionEnd;
@@ -1638,9 +1638,79 @@ function kotoVerticalArrow(el,e){
  else syncNativeVisual(el);
  return true;
 }
+/* v1.2x: PCマウスのみ、見えている文字座標から範囲選択する。
+   原稿用紙の範囲は既存の半面textarea内。タッチ/ペンとスクロール処理は変更しない。 */
+function wireMouseSelection(surface,el,onBegin=()=>{}){
+ let drag=null,lastClick=null,consumeClick=false;
+ const valid=()=>el.isConnected&&!nativeComposing.has(el)&&!nativePending.has(el);
+ const setRange=(a,b)=>{
+  if(!valid())return;
+  const start=Math.min(a,b),end=Math.max(a,b),direction=b<a?'backward':'forward';
+  try{
+   if(document.activeElement!==el)el.focus({preventScroll:true});
+   if(el.selectionStart!==start||el.selectionEnd!==end||el.selectionDirection!==direction)el.setSelectionRange(start,end,direction);
+  }catch(_){return}
+  if(start===end)rememberedNativeSelection=null;else rememberNativeRange(el);
+  syncNativeVisual(el);
+ };
+ const wordAt=pos=>{
+  if(pos===null||pos>=el.value.length)return null;
+  const str=el.value;
+  if(typeof Intl.Segmenter==='function'){
+   for(const w of new Intl.Segmenter('ja',{granularity:'word'}).segment(str)){
+    if(w.index<=pos&&pos<w.index+w.segment.length&&w.isWordLike)return [w.index,w.index+w.segment.length];
+    if(w.index>pos)break;
+   }
+  }
+  const g=graphemes(str.slice(pos))[0]||'';
+  return g.trim()?[pos,pos+g.length]:null;
+ };
+ const cancel=()=>{drag=null;lastClick=null};
+ for(const ev of ['beforeinput','compositionstart','input','cut','paste','drop'])el.addEventListener(ev,cancel);
+ surface.addEventListener('pointerdown',e=>{
+  consumeClick=false;
+  if(e.pointerType!=='mouse'){cancel();return}
+  if(e.button!==0||!valid())return;
+  onBegin();
+  const pos=tapCaretIndex(el,e.clientX,e.clientY),glyph=tapGlyphIndex(el,e.clientX,e.clientY);
+  const anchor=e.shiftKey&&document.activeElement===el?(el.selectionDirection==='backward'?el.selectionEnd:el.selectionStart):pos;
+  e.preventDefault();consumeClick=true;
+  drag={id:e.pointerId,x:e.clientX,y:e.clientY,anchor,pos,glyph,moved:false,shift:e.shiftKey,last:pos};
+  if(e.shiftKey)lastClick=null;
+  try{surface.setPointerCapture(e.pointerId)}catch(_){}
+  setRange(anchor,pos);
+ },true);
+ surface.addEventListener('pointermove',e=>{
+  const d=drag;if(e.pointerType!=='mouse'||!d||d.id!==e.pointerId)return;
+  if(!(e.buttons&1)||!valid()){cancel();return}
+  if(!d.moved&&Math.hypot(e.clientX-d.x,e.clientY-d.y)<4)return;
+  d.moved=true;lastClick=null;
+  const pos=tapCaretIndex(el,e.clientX,e.clientY);
+  if(pos!==d.last){d.last=pos;setRange(d.anchor,pos)}
+ },true);
+ surface.addEventListener('pointerup',e=>{
+  const d=drag;if(e.pointerType!=='mouse'||!d||d.id!==e.pointerId)return;
+  drag=null;
+  if(!valid()){lastClick=null;return}
+  if(d.moved||Math.hypot(e.clientX-d.x,e.clientY-d.y)>=4){
+   setRange(d.anchor,tapCaretIndex(el,e.clientX,e.clientY));lastClick=null;return;
+  }
+  if(d.shift)return;
+  const now=performance.now();
+  if(d.glyph!==null&&lastClick&&now-lastClick.time<500&&lastClick.glyph===d.glyph&&Math.hypot(e.clientX-lastClick.x,e.clientY-lastClick.y)<12){
+   const range=wordAt(d.glyph);lastClick=null;if(range)setRange(...range);
+  }else lastClick={time:now,glyph:d.glyph,x:e.clientX,y:e.clientY};
+ },true);
+ surface.addEventListener('pointercancel',cancel,true);
+ surface.addEventListener('lostpointercapture',()=>{if(drag)cancel()},true);
+ surface.addEventListener('click',e=>{
+  if(!consumeClick||(e.pointerType&&e.pointerType!=='mouse'))return;
+  e.preventDefault();e.stopImmediatePropagation();consumeClick=false;
+ },true);
+}
 function wireNative(el){
  wireTankPageScroll(el);
- if(el.classList.contains('half'))wireHalfTouchSelect(el);
+ if(el.classList.contains('half')){wireHalfTouchSelect(el);wireMouseSelection(el,el,()=>{el._wordSelHold=0;el._kotoReleaseTap=null;el._kotoSkipSelectionClickUntil=0})}
  el.addEventListener('scroll',()=>{if(el.classList.contains('half'))resetScroll(el)});
  el.addEventListener('focus',()=>{syncNativeVisual(el)});
  let touchDown=null;
@@ -2268,8 +2338,10 @@ if(nativeInPlace){
    },d));
   }
   // v1.2p: 通常タップとダブルタップを認識（長押しでの自動語句選択は無効）。
+  wireMouseSelection(preview,t,()=>{t._kotoMouseRange=true;clearBookSelectionHold();lastBookTap=null;pendingBookTap=null;bookSelectionDragClickUntil=0;lastTouchBookUp=0});
   preview.addEventListener('pointerdown',e=>{
    if(e.pointerType!=='touch'&&e.pointerType!=='pen')return;
+   t._kotoMouseRange=false;
    // UI上の文字とIME欄を別要素にしているため、プレビュー側の
    // 既定フォーカス移動は止め、ネイティブ入力欄のフォーカスを保持する。
    // スクロールはCSS touch-action:pan-x pan-y に委ねる。
