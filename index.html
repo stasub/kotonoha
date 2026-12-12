@@ -349,7 +349,7 @@ html{scroll-padding-top:64px}
 <body>
 <header class="topbar">
   <div class="brand"><span class="brand-mark">文</span><span><strong>ことのは帖</strong><small>小説を書く、小さな書斎</small></span></div>
-  <div class="top-actions"><span class="trial-tag">長文軽量化 v1.2z</span><button type="button" id="cloudOpen" class="subtle" title="クラウド同期を設定">☁ 同期を設定</button><button type="button" id="cloudSyncNow" class="subtle" title="画面を再読み込みせず同期">↻ 今すぐ同期</button><span id="cloudStatus" class="save-status" aria-live="polite">クラウド未接続</span><span id="saveState" class="save-status" aria-live="polite">保存準備中</span><button id="backupTop" class="subtle" title="全作品をバックアップ">バックアップ</button></div>
+  <div class="top-actions"><span class="trial-tag">連続削除軽量化 v1.2aa</span><button type="button" id="cloudOpen" class="subtle" title="クラウド同期を設定">☁ 同期を設定</button><button type="button" id="cloudSyncNow" class="subtle" title="画面を再読み込みせず同期">↻ 今すぐ同期</button><span id="cloudStatus" class="save-status" aria-live="polite">クラウド未接続</span><span id="saveState" class="save-status" aria-live="polite">保存準備中</span><button id="backupTop" class="subtle" title="全作品をバックアップ">バックアップ</button></div>
 </header>
 <div class="notice" id="safetyBanner"><strong>大事な原稿はまだ入力しないでね。</strong> この版は暗号化同期の検証用です。端末内データは暗号化されません。本番原稿はまだ入力しないでね。<button id="noticeClose" title="この案内を閉じる" aria-label="案内を閉じる">×</button></div>
 <div class="app-layout">
@@ -1351,6 +1351,35 @@ function wireEditor(el){
 
 /* iPhone/iPadは編集中のcontenteditableを避け、原稿のマス目そのものをtextareaにする。
    IME未確定文字はブラウザに完全委譲。編集中のtextareaを書き換えない。 */
+// v1.2aa: 確定済み文字の削除で半面間の繰り上がりが発生しても、
+// 枚数が同じならtextarea・紙面を作り直さず、既存の入力先を保持する。
+// 本文・ルビ・履歴は呼び出し元で従来通り更新済み。IME中は呼ばない。
+function reuseManuAfterDelete(parts,caret,source){
+ if(parts.length!==pieceTexts.length||halfEls.length!==parts.length||
+    halfEls.some(h=>!h?.isConnected||nativeComposing.has(h)||nativePending.has(h)))return false;
+ const [targetIndex,targetOffset]=locatePiece(caret,parts),target=halfEls[targetIndex];
+ if(!target||!source?.isConnected||document.activeElement!==source)return false;
+ pieceTexts=parts;
+ const changed=[];
+ for(let i=0;i<parts.length;i++){
+  const h=halfEls[i],next=parts[i];
+  if(h.value===next)continue;
+  // 多くの削除では後ろの半面から文字を末尾に補うだけ。ネイティブの選択位置を保つ。
+  if(h===source&&next.startsWith(h.value)){
+   try{h.setRangeText(next.slice(h.value.length),h.value.length,h.value.length,'preserve')}catch(_){h.value=next}
+   if(h.value!==next)h.value=next;
+  }else h.value=next;
+  changed.push(h);
+ }
+ if(target!==source)caretIn(target,targetOffset);
+ else if(target.selectionStart!==targetOffset||target.selectionEnd!==targetOffset){
+  target.setSelectionRange(targetOffset,targetOffset);
+ }
+ syncAllHalfVisuals();
+ // 表示は同期済み。既存の補正処理は変更した半面にだけ行う。
+ for(const h of changed)kickRepaint(h);
+ return true;
+}
 function nativeChangeFrom(el){
  if(!el.isConnected||nativeComposing.has(el))return;
  const w=current();if(!w)return;
@@ -1376,8 +1405,8 @@ function nativeChangeFrom(el){
   // 既存のスクロール補正は変更された入力欄に限って従来通り実行。
   for(const half of changed)kickRepaint(half);
  }else{
-  // Reflow only when characters actually cross a half/page boundary.
-  renderM(caret);
+  // 削除による半面間の繰り上がりだけでは全ページを再生成しない。
+  if(d.newLen!==0||d.oldLen===0||!reuseManuAfterDelete(parts,caret,el))renderM(caret);
  }
 }
 /* iOS WebKitの縦書きtextareaは、削除後に文字が消えたまま描画されず古い見た目が残ることがある。
@@ -1432,7 +1461,7 @@ function nativeBoundaryDelete(el,direction){
  if(end===start)return false;
  w.text=w.text.slice(0,start)+w.text.slice(end);
  w.rubies=shiftRuby(w.rubies,start,end-start,0);
- change();renderRubyList();renderM(start);return true;
+ change();renderRubyList();if(!reuseManuAfterDelete(linePieces(w.text),start,el))renderM(start);return true;
 }
 /* v0.2.2: iOS の縦書き textarea の「見えないネイティブキャレット」による
    document 全体の強制縦スクロールを、単行本モードの入力時に限って抑制。
