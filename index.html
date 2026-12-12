@@ -349,7 +349,7 @@ html{scroll-padding-top:64px}
 <body>
 <header class="topbar">
   <div class="brand"><span class="brand-mark">文</span><span><strong>ことのは帖</strong><small>小説を書く、小さな書斎</small></span></div>
-  <div class="top-actions"><span class="trial-tag">連続削除軽量化 v1.2aa</span><button type="button" id="cloudOpen" class="subtle" title="クラウド同期を設定">☁ 同期を設定</button><button type="button" id="cloudSyncNow" class="subtle" title="画面を再読み込みせず同期">↻ 今すぐ同期</button><span id="cloudStatus" class="save-status" aria-live="polite">クラウド未接続</span><span id="saveState" class="save-status" aria-live="polite">保存準備中</span><button id="backupTop" class="subtle" title="全作品をバックアップ">バックアップ</button></div>
+  <div class="top-actions"><span class="trial-tag">スマホ語句選択修正 v1.2ab</span><button type="button" id="cloudOpen" class="subtle" title="クラウド同期を設定">☁ 同期を設定</button><button type="button" id="cloudSyncNow" class="subtle" title="画面を再読み込みせず同期">↻ 今すぐ同期</button><span id="cloudStatus" class="save-status" aria-live="polite">クラウド未接続</span><span id="saveState" class="save-status" aria-live="polite">保存準備中</span><button id="backupTop" class="subtle" title="全作品をバックアップ">バックアップ</button></div>
 </header>
 <div class="notice" id="safetyBanner"><strong>大事な原稿はまだ入力しないでね。</strong> この版は暗号化同期の検証用です。端末内データは暗号化されません。本番原稿はまだ入力しないでね。<button id="noticeClose" title="この案内を閉じる" aria-label="案内を閉じる">×</button></div>
 <div class="app-layout">
@@ -996,7 +996,7 @@ function tapGlyphIndex(el,x,y){
  const root=el.id==='bookEditor'?$('bookPreview'):el.closest('.half-slot')?.querySelector('.native-visual');
  if(!root)return null;
  const rows=el.id==='bookEditor'?bookRowLimit(el):20;
- const lines=layoutLines(el.value,rows,!!current()?.kinsoku);
+ const lines=el.id==='bookEditor'?cachedBookLayout(el.value,rows,!!current()?.kinsoku):layoutLines(el.value,rows,!!current()?.kinsoku);
  const cols=[...root.querySelectorAll(':scope > .editor-line')];
  if(!cols.length)return null;
  const horizontal=el.id!=='bookEditor'&&!!current()?.horizontal;
@@ -1558,6 +1558,39 @@ function selectionRangeAdjusted(el,rec){
  return el.selectionStart!==el.selectionEnd &&
   (el.selectionStart!==rec.selectionStart||el.selectionEnd!==rec.selectionEnd);
 }
+// v1.2ab: Safari は native selection / keyboard / pan の都合で pointerup を
+// 送らないことがある。TouchEvent がある指は touchend を唯一の終了点にする。
+// pointer のみの環境（ペン等）は従来経路。既定動作・スクロールは止めない。
+function wireTouchTapCompletion(surface,begin,finish,cancel,moved,preventHandledClick=false){
+ let finger=null,pointerStart=null,completedPointer=null;
+ const eventFor=(e,t)=>({pointerType:'touch',pointerId:t.identifier,clientX:t.clientX,clientY:t.clientY,timeStamp:e.timeStamp});
+ surface.addEventListener('pointerdown',e=>{if(e.pointerType==='pen')begin(e);else if(e.pointerType==='touch'&&!finger){completedPointer=null;pointerStart=e;begin(e)}});
+ surface.addEventListener('pointerup',e=>{if(!finger&&(e.pointerType==='pen'||e.pointerType==='touch')){pointerStart=null;if(e.pointerType==='touch'&&completedPointer===e.pointerId)return;finish(e)}});
+ surface.addEventListener('pointercancel',e=>{if(!finger&&(e.pointerType==='pen'||e.pointerType==='touch')){pointerStart=null;if(e.pointerType==='touch'&&completedPointer===e.pointerId)return;cancel()}});
+ surface.addEventListener('touchstart',e=>{
+  if(e.touches.length!==1){finger=null;pointerStart=null;cancel();return}
+  const t=e.changedTouches[0];if(!t)return;
+  const p=pointerStart;pointerStart=null;
+  const same=p&&Math.hypot(p.clientX-t.clientX,p.clientY-t.clientY)<3&&Math.abs(p.timeStamp-e.timeStamp)<200;
+  finger={id:t.identifier,pointerId:same?p.pointerId:t.identifier};
+  if(!same)begin(eventFor(e,t));
+ },{passive:true});
+ surface.addEventListener('touchmove',e=>{
+  if(!finger)return;
+  const t=Array.from(e.touches).find(t=>t.identifier===finger.id);
+  if(!t||e.touches.length!==1){finger=null;pointerStart=null;cancel();return}
+  moved({...eventFor(e,t),pointerId:finger.pointerId});
+ },{passive:true});
+ surface.addEventListener('touchend',e=>{
+  if(!finger)return;
+  const t=Array.from(e.changedTouches).find(t=>t.identifier===finger.id);
+  if(!t)return;
+  const id=finger.pointerId;finger=null;completedPointer=id;const handled=finish({...eventFor(e,t),pointerId:id});
+  if(preventHandledClick&&handled&&e.cancelable)e.preventDefault();
+ },{passive:!preventHandledClick});
+ surface.addEventListener('touchcancel',()=>{finger=null;pointerStart=null;cancel()},{passive:true});
+}
+function tapEventTime(e){return Number.isFinite(e.timeStamp)&&e.timeStamp>=0?e.timeStamp:performance.now()}
 function wireHalfTouchSelect(el){
  let press=null,lastTap=null,gen=0,sel=null;
  const touchy=e=>e.pointerType==='touch'||e.pointerType==='pen';
@@ -1620,8 +1653,8 @@ function wireHalfTouchSelect(el){
   [60,250,600].forEach(d=>setTimeout(reapply,d));
   return true;
  };
- el.addEventListener('pointerdown',e=>{
-  if(!touchy(e)){if(e.pointerType==='mouse')release();return;}
+ el.addEventListener('pointerdown',e=>{if(e.pointerType==='mouse')release()});
+ const beginHalf=e=>{
   // v1.2k: 直前の語句選択を解除するタップは、次のダブルタップの「1回目」に数えない。
   // Safariのネイティブ選択も検知する。遅延した再選択タイマーは世代番号で無効化。
   const wasSelected=!!sel||el.selectionStart!==el.selectionEnd;
@@ -1637,35 +1670,27 @@ function wireHalfTouchSelect(el){
   if(wasSelected)el._kotoSkipSelectionClickUntil=performance.now()+1000;
   else el._kotoSkipSelectionClickUntil=0;
   const rec={x:e.clientX,y:e.clientY,id:e.pointerId,index,caret,wasSelected,fired:false,timer:0,
-   downAt:performance.now(),selectionStart:el.selectionStart,selectionEnd:el.selectionEnd,
+   downAt:tapEventTime(e),selectionStart:el.selectionStart,selectionEnd:el.selectionEnd,
    scrollY:window.scrollY,scrollTop:$('paperViewport').scrollTop,pan:halfPanPosition()};
   // 選択解除のためのタップでは前回選択を維持せず、タップとして処理する。
   // v1.2p: 長押しによる独自の語句選択は起動しない。ダブル/トリプルタップは pointerup で引き続き有効。
   press=rec;
- });
- el.addEventListener('pointermove',e=>{
-  if(press&&press.id===e.pointerId&&!press.fired&&Math.hypot(e.clientX-press.x,e.clientY-press.y)>9){clearTimeout(press.timer);press=null;lastTap=null}
- });
+ };
+ const moveHalf=e=>{
+  if(press&&press.id===e.pointerId&&!press.fired&&Math.hypot(e.clientX-press.x,e.clientY-press.y)>9)cancelHalfPress();
+ };
  const cancelHalfPress=()=>{if(press)clearTimeout(press.timer);press=null;lastTap=null};
- el.addEventListener('touchmove',e=>{
-  const t=e.touches[0];if(press&&t&&Math.hypot(t.clientX-press.x,t.clientY-press.y)>9)cancelHalfPress();
- },{passive:true});
- el.addEventListener('pointercancel',cancelHalfPress);
- el.addEventListener('touchcancel',cancelHalfPress,{passive:true});
- // textarea内部のスクロールはネイティブキャレットとresetScrollによるものもある。
- // 指の移動・pointercancel・外側のpanで判定し、内部scrollだけでタップを捨てない。
- // iOS が pointerup を消費しても、離した指で長押しが発火し続けないようにする。
- el.addEventListener('touchend',()=>{const rec=press;if(rec&&!rec.fired)setTimeout(()=>{if(press===rec)cancelHalfPress()},0)},{passive:true});
- el.addEventListener('pointerup',e=>{
+ el.addEventListener('pointermove',e=>{if(e.pointerType==='pen'||e.pointerType==='touch')moveHalf(e)});
+ const finishHalf=e=>{
   const rec=press;press=null;
   if(!touchy(e)||!rec||rec.id!==e.pointerId)return;
   clearTimeout(rec.timer);
   if(halfPanMoved(rec.pan)){lastTap=null;return;}
   if(rec.fired){lastTap=null;el._wordSelHold=performance.now()+900;return} // 旧選択フラグとの互換
-  const now=performance.now();
+  const now=tapEventTime(e);
   if(now-rec.downAt>450||Math.hypot(e.clientX-rec.x,e.clientY-rec.y)>9){lastTap=null;return;}
   // 2回目のpointerdownの時点でiOSが範囲を選択していても、直前の短いタップとの組を認識する。
-  if(rec.index!==null&&lastTap&&now-lastTap.time<330&&Math.hypot(e.clientX-lastTap.x,e.clientY-lastTap.y)<24&&rec.index===lastTap.index){
+  if(rec.index!==null&&lastTap&&now-lastTap.time<420&&Math.hypot(e.clientX-lastTap.x,e.clientY-lastTap.y)<24&&rec.index===lastTap.index){
    const triple=lastTap.count===2;
    if(pick(rec.index,triple)){
     lastTap=triple?null:{time:now,x:e.clientX,y:e.clientY,index:rec.index,count:2};
@@ -1682,13 +1707,18 @@ function wireHalfTouchSelect(el){
     lastTap=null;return;
    }
    // 短い1回タップだけ、次の文字をカーソルにする。
-   el._kotoReleaseTap={index:rec.caret,time:now,serial:gen};
+   el._kotoReleaseTap={index:rec.caret,time:performance.now(),serial:gen};
    try{el.setSelectionRange(rec.caret,rec.caret);rememberedNativeSelection=null;syncNativeVisual(el)}catch(_){}
    lastTap={time:now,x:e.clientX,y:e.clientY,index:rec.index,count:1};
    return;
   }
   lastTap={time:now,x:e.clientX,y:e.clientY,index:rec.index,count:1};
- });
+  // pointerup が無い場合も短い指のタップでカーソルを置く。
+  if(!nativeComposing.has(el)&&!nativePending.has(el)){
+   try{if(document.activeElement!==el)el.focus({preventScroll:true});el.setSelectionRange(rec.caret,rec.caret);rememberedNativeSelection=null;syncNativeVisual(el)}catch(_){}
+  }
+ };
+ wireTouchTapCompletion(el,beginHalf,finishHalf,cancelHalfPress,moveHalf);
 }
 /* v1.2e: 物理キーボードの上下左右を、画面上の縦書き方向に一致させる。
    横書き・IME変換中・Option/Command/Ctrl+矢印はブラウザ標準のまま。
@@ -1840,6 +1870,7 @@ function wireNative(el){
  if(el.classList.contains('half'))el.addEventListener('pointercancel',()=>{touchDown=null});
  el.addEventListener('pointerup',e=>{
   const down=touchDown;touchDown=null;
+  if(el.classList.contains('half'))return; // v1.2ab: 1つのタップ経路に統一
   if(!down||down.hadSelection||performance.now()-down.time>400||Math.hypot(down.x-e.clientX,down.y-e.clientY)>12)return;
   if(down.pan&&halfPanMoved(down.pan))return;
   const serial=el._kotoTapSerial;
@@ -2416,15 +2447,14 @@ if(nativeInPlace){
       (e.key.length===1&&!e.metaKey&&!e.ctrlKey))endBookSelectionProtection();
   });
   function selectBookWord(x,y,fixedIndex=null){
-   if(activeStyle==='manu'||nativeComposing.has(t))return;
+   if(activeStyle==='manu'||nativeComposing.has(t)||nativePending.has(t))return;
    // キーボード出現でページが移動しても、指を置いた時の文字位置を使う。
    const pos=fixedIndex===null?tapGlyphIndex(t,x,y):fixedIndex,str=t.value;
    if(pos===null)return;
    let start=pos,end=pos;
    if(typeof Intl.Segmenter==='function'){
-    const words=[...new Intl.Segmenter('ja',{granularity:'word'}).segment(str)];
-    const word=words.find(w=>w.index<=pos&&pos<w.index+w.segment.length&&w.isWordLike);
-    if(word){start=word.index;end=start+word.segment.length;}
+    const word=new Intl.Segmenter('ja',{granularity:'word'}).segment(str).containing(pos);
+    if(word?.isWordLike){start=word.index;end=start+word.segment.length;}
    }
    if(start===end){
     const left=graphemes(str.slice(0,pos));const at=str.slice(0,pos).length;
@@ -2473,8 +2503,7 @@ if(nativeInPlace){
   }
   // v1.2p: 通常タップとダブルタップを認識（長押しでの自動語句選択は無効）。
   wireMouseSelection(preview,t,()=>{t._kotoMouseRange=true;clearBookSelectionHold();lastBookTap=null;pendingBookTap=null;bookSelectionDragClickUntil=0;lastTouchBookUp=0});
-  preview.addEventListener('pointerdown',e=>{
-   if(e.pointerType!=='touch'&&e.pointerType!=='pen')return;
+  const beginBook=e=>{
    t._kotoMouseRange=false;
    // UI上の文字とIME欄を別要素にしているため、プレビュー側の
    // 既定フォーカス移動は止め、ネイティブ入力欄のフォーカスを保持する。
@@ -2490,41 +2519,23 @@ if(nativeInPlace){
    const index=tapCaretIndex(t,e.clientX,e.clientY);
    const glyphIndex=tapGlyphIndex(t,e.clientX,e.clientY);
    const record={x:e.clientX,y:e.clientY,index,glyphIndex,id:e.pointerId,timer:0,scrollY:window.scrollY,scrollTop:$('paperViewport').scrollTop,
-    hadFocus:document.activeElement===t,wasSelected,serial:++bookTouchSerial,downAt:performance.now(),
+    hadFocus:document.activeElement===t,wasSelected,serial:++bookTouchSerial,downAt:tapEventTime(e),
     selectionStart:t.selectionStart,selectionEnd:t.selectionEnd};bookPress=record;
    focusBookFromGesture();
    // v1.2m: 選択ハンドルのドラッグを妨げるので、触れた瞬間には範囲を畳まない。
    // 選択解除用の最初のタップでは範囲を畳まず、pointerup で判定する。
   // v1.2p: 長押しの自動語句選択を停止。ここではタイマーを作らず、既存の選択ハンドルとダブルタップ処理を保持。
-  });
-  // Safariはtouchstartを「キーボード起動を許す直接操作」として扱う。
-  // timer/描画フレームの中で初めてfocusするのを避けるための補助。
-  preview.addEventListener('touchstart',e=>{
-   if(e.touches.length===1)focusBookFromGesture();
-  },{passive:true});
-  preview.addEventListener('pointermove',e=>{
+  };
+  const moveBook=e=>{
    if(bookPress?.id===e.pointerId&&Math.hypot(e.clientX-bookPress.x,e.clientY-bookPress.y)>9){
-    clearTimeout(bookPress.timer);bookPress=null;lastBookTap=null;
+    cancelBookPress();
    }
-  });
-  preview.addEventListener('touchmove',e=>{
-   const p=e.touches[0];if(bookPress&&p&&Math.hypot(p.clientX-bookPress.x,p.clientY-bookPress.y)>9){
-    clearTimeout(bookPress.timer);bookPress=null;lastBookTap=null;
-   }
-  },{passive:true});
+  };
   const endPress=()=>{if(bookPress)clearTimeout(bookPress.timer);bookPress=null};
   const cancelBookPress=()=>{endPress();lastBookTap=null;pendingBookTap=null};
-  preview.addEventListener('touchcancel',cancelBookPress,{passive:true});
-  $('paperViewport').addEventListener('scroll',()=>{if(bookPress)cancelBookPress()},{passive:true});
-  window.addEventListener('scroll',()=>{if(bookPress)cancelBookPress()},{passive:true});
+  preview.addEventListener('pointermove',e=>{if(e.pointerType==='pen'||e.pointerType==='touch')moveBook(e)});
   document.addEventListener('visibilitychange',()=>{if(document.hidden)cancelBookPress()});
-  // pointerupが欠落したSafariでもタップ記録を放置しない。
-  preview.addEventListener('touchend',()=>{
-   const rec=bookPress;
-   if(rec)setTimeout(()=>{if(bookPress===rec)endPress()},0);
-  },{passive:true});
-  // ダブルタップ判定は click ではなく pointerup で行う(再描画やキーボード表示の影響を受けにくい)。
-  preview.addEventListener('pointerup',e=>{
+  const finishBook=e=>{
    const rec=bookPress;endPress();
    if(e.pointerType!=='touch'&&e.pointerType!=='pen')return;
    lastTouchBookUp=performance.now();
@@ -2534,19 +2545,19 @@ if(nativeInPlace){
     // touchstartから維持しているフォーカスと選択範囲をそのまま使う。
     if(document.activeElement!==t)focusBookFromGesture();
     try{t.setSelectionRange(lastSel.start,lastSel.end)}catch(_){}
-    keepSel();return;
+    keepSel();return true;
    }
    if(!rec||rec.id!==e.pointerId||activeStyle==='manu')return;
-   const now=performance.now();
-   if(now-rec.downAt>450||Math.hypot(e.clientX-rec.x,e.clientY-rec.y)>9){lastBookTap=null;return;}
-   if(rec.glyphIndex!==null&&lastBookTap&&now-lastBookTap.time<330&&
+   const now=tapEventTime(e);
+   if((rec.hadFocus&&(Math.abs(window.scrollY-rec.scrollY)>8||Math.abs($('paperViewport').scrollTop-rec.scrollTop)>8))||now-rec.downAt>450||Math.hypot(e.clientX-rec.x,e.clientY-rec.y)>9){lastBookTap=null;return;}
+   if(rec.glyphIndex!==null&&lastBookTap&&now-lastBookTap.time<420&&
       Math.hypot(e.clientX-lastBookTap.x,e.clientY-lastBookTap.y)<24&&
       rec.glyphIndex===lastBookTap.glyphIndex){
     // 2回目=語句選択、3回目=段落(改行から改行まで)選択
     const triple=lastBookTap.count===2;
     lastBookTap=triple?null:{time:now,x:e.clientX,y:e.clientY,glyphIndex:rec.glyphIndex,count:2};pendingBookTap=null;
     if(triple)selectBookParagraph(rec.glyphIndex);else selectBookWord(e.clientX,e.clientY,rec.glyphIndex);
-    return;
+    return !!lastSel;
    }
    if(rec.wasSelected){
     // 短い単発タップだけを選択解除扱いにする。長押しや端のドラッグは元の選択範囲を優先。
@@ -2557,16 +2568,16 @@ if(nativeInPlace){
     }
     // iPhoneのクリック合成後も次のフレームで一度だけ位置を確定する。
     selectBookCaretAt(rec.index);
-    pendingBookTap={time:now,index:rec.index};
+    pendingBookTap={time:performance.now(),index:rec.index};
     lastBookTap={time:now,x:e.clientX,y:e.clientY,glyphIndex:rec.glyphIndex,count:1};
     const serial=rec.serial;
     requestAnimationFrame(()=>{
      if(serial===bookTouchSerial&&!lastSel&&!nativeComposing.has(t)&&!nativePending.has(t))selectBookCaretAt(rec.index);
     });
-    return;
+    return true;
    }
    lastBookTap={time:now,x:e.clientX,y:e.clientY,glyphIndex:rec.glyphIndex,count:1};
-   pendingBookTap={time:now,index:rec.index};
+   pendingBookTap={time:performance.now(),index:rec.index};
    // v1.0: touch / pen の pointerup は Safari のユーザー操作として認識される。
    // pointerdown で先にフォーカスしていても、キーボードが開かなかった場合は
    // 最初の単発タップのみここでいったん解除→フォーカスし直す。
@@ -2575,8 +2586,9 @@ if(nativeInPlace){
     try{t.blur()}catch(_){}
    }
    selectBookCaretAt(rec.index);
-  });
-  preview.addEventListener('pointercancel',endPress);
+   return !nativeComposing.has(t)&&!nativePending.has(t);
+  };
+  wireTouchTapCompletion(preview,beginBook,finishBook,cancelBookPress,moveBook,true);
   preview.addEventListener('click',e=>{
    if(activeStyle==='manu')return;
    // 選択範囲の端をドラッグした直後の合成clickでは、カーソルに戻さない。
