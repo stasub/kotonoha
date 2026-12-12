@@ -349,7 +349,7 @@ html{scroll-padding-top:64px}
 <body>
 <header class="topbar">
   <div class="brand"><span class="brand-mark">文</span><span><strong>ことのは帖</strong><small>小説を書く、小さな書斎</small></span></div>
-  <div class="top-actions"><span class="trial-tag">PCマウス選択修正 v1.2x</span><button type="button" id="cloudOpen" class="subtle" title="クラウド同期を設定">☁ 同期を設定</button><button type="button" id="cloudSyncNow" class="subtle" title="画面を再読み込みせず同期">↻ 今すぐ同期</button><span id="cloudStatus" class="save-status" aria-live="polite">クラウド未接続</span><span id="saveState" class="save-status" aria-live="polite">保存準備中</span><button id="backupTop" class="subtle" title="全作品をバックアップ">バックアップ</button></div>
+  <div class="top-actions"><span class="trial-tag">長文軽量化 v1.2z</span><button type="button" id="cloudOpen" class="subtle" title="クラウド同期を設定">☁ 同期を設定</button><button type="button" id="cloudSyncNow" class="subtle" title="画面を再読み込みせず同期">↻ 今すぐ同期</button><span id="cloudStatus" class="save-status" aria-live="polite">クラウド未接続</span><span id="saveState" class="save-status" aria-live="polite">保存準備中</span><button id="backupTop" class="subtle" title="全作品をバックアップ">バックアップ</button></div>
 </header>
 <div class="notice" id="safetyBanner"><strong>大事な原稿はまだ入力しないでね。</strong> この版は暗号化同期の検証用です。端末内データは暗号化されません。本番原稿はまだ入力しないでね。<button id="noticeClose" title="この案内を閉じる" aria-label="案内を閉じる">×</button></div>
 <div class="app-layout">
@@ -457,6 +457,7 @@ let db=null,works=new Map(),currentId=null,activeStyle='manu',noteMode='work';
 let transientStarterId=null;
 const nativeInPlace=true; // v0.4: PCでも端末版と同じ原稿用紙直入力＋固定マス表示方式にする
 const nativeComposing=new WeakSet(),nativePending=new WeakMap();
+const displayedNativeRange=new WeakMap(); // v1.2y: 実際に描画した選択範囲を記録
 const nativeImePreview=new WeakMap(); // iOS未確定文字の表示だけを保持。作品本文は確定後に更新
 let pieceTexts=[],halfEls=[],composing=false,imeFinalizing=false,imeOwner=null,imeEpoch=0,renderBusy=false,saveTimer=null,lastSavedAt=0,lastHistoryAt=new Map(),selectedRuby=null;
 let lastSelect={base:'',start:-1,end:-1}, savedSelection=null;
@@ -464,8 +465,12 @@ let rememberedNativeSelection=null, rubyMatches=[];
 const HISTORY_LIMIT=12;
 const uuid=()=>globalThis.crypto?.randomUUID?.()||('work-'+Date.now()+'-'+Math.random().toString(36).slice(2));
 const current=()=>works.get(currentId);
-const graphemes=t=>typeof Intl.Segmenter==='function' ? Array.from(new Intl.Segmenter('ja',{granularity:'grapheme'}).segment(String(t)),p=>p.segment) : Array.from(String(t));
-const charLength=t=>graphemes(String(t||'').replace(/\n/g,'')).length;
+// v1.2z: 単独で書記素になる通常の和文・ASCIIだけ高速経路を使う。
+// 結合文字・絵文字・異体字セレクタ・CRなどを含む場合は従来通りIntl.Segmenter。
+const plainGraphemes=/^[\x20-\x7e\n\u3000-\u301f\u3041-\u3096\u30a1-\u30fa\u30fb-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uff01-\uff5e]*(?![\s\S])/u;
+const graphemeSegmenter=typeof Intl.Segmenter==='function'?new Intl.Segmenter('ja',{granularity:'grapheme'}):null;
+const graphemes=t=>{const text=String(t);if(plainGraphemes.test(text))return text.split('');return graphemeSegmenter?Array.from(graphemeSegmenter.segment(text),p=>p.segment):Array.from(text)};
+const charLength=t=>{const text=String(t||'').replace(/\n/g,'');return plainGraphemes.test(text)?text.length:graphemes(text).length};
 const jpDate=n=>new Date(n||Date.now()).toLocaleString('ja-JP',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
 const cleanName=n=>String(n||'無題').replace(/[\\/:*?"<>|]/g,'_').slice(0,60);
 function say(s){const e=$('toast');e.textContent=s;e.classList.add('show');clearTimeout(say.timer);say.timer=setTimeout(()=>e.classList.remove('show'),3000)}
@@ -674,6 +679,13 @@ function layoutLines(text,capacity,kinsoku=false){
  }
  return out;
 }
+let bookLayoutCache=null;
+function cachedBookLayout(text,rows,kinsoku){
+ const c=bookLayoutCache;
+ if(c&&c.text===text&&c.rows===rows&&c.kinsoku===kinsoku)return c.lines;
+ const lines=layoutLines(text,rows,kinsoku);
+ bookLayoutCache={text,rows,kinsoku,lines};return lines;
+}
 function linePieces(t){
  const lines=layoutLines(t,20,!!current()?.kinsoku);
  let n=Math.max(2,Math.ceil(lines.length/10));if(n%2)n++;
@@ -755,30 +767,18 @@ function caretIn(el,n){
    本文は素の文字だけを配置し、読みは行内の絶対位置へ重ねる。 */
 /* v1.2j: 縦書き用の括弧字形。保存文字列は変更しない。 */
 function kotoVerticalParen(ch){return ({'(':'︵',')':'︶','（':'︵','）':'︶'})[ch]||ch}
-function makeNativeVisualLines(value,start=0,end=0,rubies=[],origin=0,capacity=20,kinsoku=false){
+// v1.2z: 書籍表示では各列の内容を比較し、変わった列だけ置換する。
+const visualLineKeys=new WeakMap();
+function makeNativeVisualLines(value,start=0,end=0,rubies=[],origin=0,capacity=20,kinsoku=false,target=null,preparedLines=null){
  const frag=document.createDocumentFragment();
- const lines=layoutLines(value,capacity,kinsoku);
+ const lines=preparedLines||layoutLines(value,capacity,kinsoku);
  const ann=rubies.filter(r=>r.start<origin+value.length&&r.end>origin&&r.end>r.start).sort((a,b)=>a.start-b.start);
+ const horizontal=activeStyle==='manu'&&!!current()?.horizontal;
+ let lineIndex=0;
+ const existing=target?Array.from(target.children):[];
+ const appendNew=document.createDocumentFragment();
  for(const l of lines){
-  const line=document.createElement('div');line.className='editor-line';
-  let pos=l.start;
-  const chs=graphemes(l.text);
-  for(let gi=0;gi<chs.length;gi++){
-   const ch=chs[gi];
-   const cell=document.createElement('span');cell.className='editor-glyph';
-   // 半角スペースは縦書きだと細く描かれて見えないのに、1文字分の枠を消費してしまう。表示だけ全角幅で描く(本文はそのまま)。
-   cell.textContent=(ch===' '||ch==='\u00a0')?'\u3000':(activeStyle==='manu'&&current()?.horizontal?ch:kotoVerticalParen(ch));
-   // 「…」「—」「〜」などは、縦書きの「正立」設定だと横向きのまま描かれる。この文字だけ縦書き混在設定にして縦用の形にする。
-   if(/^[…‥⋯—―〜～]$/.test(ch))cell.classList.add('rot');
-   if(pos<end&&pos+ch.length>start)cell.classList.add('marked-char');
-   // ぶら下げた句読点(capacity+1文字目)と、その直前の文字に目印を付ける。原稿用紙では最後のマスの中に両方を収めて表示する。
-   if(kinsoku&&chs.length>capacity){
-    if(gi===capacity&&HANG_PUNCT.test(ch))cell.classList.add('hang');
-    if(gi===capacity-1&&HANG_PUNCT.test(chs[capacity]||''))cell.classList.add('hang-base');
-   }
-   line.append(cell);
-   pos+=ch.length;
-  }
+  const markers=[];
   for(const r of ann){
    const a=Math.max(l.start,r.start-origin),b=Math.min(l.end,r.end-origin);
    if(a>=b)continue;
@@ -786,20 +786,42 @@ function makeNativeVisualLines(value,start=0,end=0,rubies=[],origin=0,capacity=2
    const last=first+graphemes(l.text.slice(a-l.start,b-l.start)).length;
    if(last<=first)continue;
    let reading=r.reading||'';
-   // 禁則処理による折返し時は読みも分割し、同じ読みを何度も表示しない。
    if(a>r.start-origin||b<r.end-origin){
     const wordLength=Math.max(1,graphemes(value.slice(Math.max(0,r.start-origin),Math.min(value.length,r.end-origin))).length);
     const relative=graphemes(value.slice(Math.max(0,r.start-origin),a)).length;
     const portion=last-first, chars=Array.from(reading);
     reading=chars.slice(Math.round(relative/wordLength*chars.length),Math.round((relative+portion)/wordLength*chars.length)).join('');
    }
-   if(!reading)continue;
-   const marker=document.createElement('span');marker.className='ruby-float';
-   marker.textContent=reading;marker.dataset.first=String(first);marker.dataset.last=String(last-1);
-   line.append(marker);
+   if(reading)markers.push([first,last-1,reading]);
   }
-  frag.append(line);
+  const clamp=n=>Math.max(0,Math.min(l.text.length,n-l.start));
+  let a=clamp(start),b=clamp(end);
+  // 元の描画と同じ条件を使う。範囲が空でも書記素の途中なら従来通り判定する。
+  const key=target?JSON.stringify([l.text,a,b,horizontal,capacity,kinsoku,markers]):null;
+  const prev=existing[lineIndex++];
+  if(target&&prev&&visualLineKeys.get(prev)===key)continue;
+  const line=document.createElement('div');line.className='editor-line';
+  let pos=l.start;
+  const chs=graphemes(l.text);
+  for(let gi=0;gi<chs.length;gi++){
+   const ch=chs[gi];
+   const cell=document.createElement('span');cell.className='editor-glyph';
+   cell.textContent=(ch===' '||ch==='\u00a0')?'\u3000':(horizontal?ch:kotoVerticalParen(ch));
+   if(/^[…‥⋯—―〜～]$/.test(ch))cell.classList.add('rot');
+   if(pos<end&&pos+ch.length>start)cell.classList.add('marked-char');
+   if(kinsoku&&chs.length>capacity){
+    if(gi===capacity&&HANG_PUNCT.test(ch))cell.classList.add('hang');
+    if(gi===capacity-1&&HANG_PUNCT.test(chs[capacity]||''))cell.classList.add('hang-base');
+   }
+   line.append(cell);pos+=ch.length;
+  }
+  for(const [first,last,reading] of markers){
+   const marker=document.createElement('span');marker.className='ruby-float';
+   marker.textContent=reading;marker.dataset.first=String(first);marker.dataset.last=String(last);line.append(marker);
+  }
+  if(target){visualLineKeys.set(line,key);if(prev)prev.replaceWith(line);else appendNew.append(line)}else frag.append(line);
  }
+ if(target){for(let i=lines.length;i<existing.length;i++)existing[i].remove();if(appendNew.childNodes.length)target.append(appendNew)}
  return frag;
 }
 /* 実際に描画された親文字の中央へ読みを合わせる。
@@ -817,10 +839,12 @@ function bookRectScale(root){
 }
 function alignRubyFloats(root){
  if(!root)return;
+ const rubyLines=new Set(Array.from(root.querySelectorAll('.ruby-float'),m=>m.parentElement));
+ if(!rubyLines.size)return;
  const horizontal=root.classList.contains('native-visual')&&!!current()?.horizontal;
  // 単行本/文庫本(.book-view)はCSS zoomで拡大縮小される。rectは画面上の寸法なので、倍率で割ってzoom内側の座標に戻す。
  const zs=root.closest?.('.book-view')?bookRectScale(root):1;
- for(const line of root.querySelectorAll('.editor-line')){
+ for(const line of rubyLines){
   const markers=line.querySelectorAll('.ruby-float');if(!markers.length)continue;
   const glyphs=line.querySelectorAll(':scope > .editor-glyph');
   const lineRect=line.getBoundingClientRect();
@@ -877,7 +901,8 @@ function paintManuRubyLayer(slot,visual){
   layer.append(face);
  }
 }
-function syncNativeVisual(el){
+const halfVisualCache=new WeakMap();
+function syncNativeVisual(el,knownIndex=null,knownOrigin=null){
  if(!el?.isConnected)return;
  if(el.id==='bookEditor'){syncBookPreview();return}
  if(!el.classList.contains('half'))return;
@@ -901,12 +926,21 @@ function syncNativeVisual(el){
    caretEnd=visualEnd;
   }
  }
- const k=halfEls.indexOf(el),origin=k<0?0:pieceTexts.slice(0,k).join('').length;
- const lines=layoutLines(shown,20,!!current()?.kinsoku);
- visual.replaceChildren(makeNativeVisualLines(shown,visualStart,visualEnd,rubiesDuringComposition(el,shown,origin,current()?.rubies||[]),origin,20,!!current()?.kinsoku));
- visual.dataset.ov=(k%2===0)?'next':'clip';
- alignRubyFloats(visual);
- paintManuRubyLayer(slot,visual);
+ const k=knownIndex??halfEls.indexOf(el),origin=knownOrigin??(k<0?0:pieceTexts.slice(0,k).join('').length);
+ const w=current(),kinsoku=!!w?.kinsoku;
+ const rubies=rubiesDuringComposition(el,shown,origin,w?.rubies||[]).filter(r=>r.start<origin+shown.length&&r.end>origin&&r.end>r.start);
+ const signature=JSON.stringify([shown,visualStart,visualEnd,kinsoku,!!w?.horizontal,k%2,paperViewScale(),rubies.map(r=>[r.start-origin,r.end-origin,r.reading])]);
+ const old=halfVisualCache.get(visual);
+ let lines;
+ if(!old||old.signature!==signature){
+  lines=layoutLines(shown,20,kinsoku);
+  visual.replaceChildren(makeNativeVisualLines(shown,visualStart,visualEnd,rubies,origin,20,kinsoku,null,lines));
+  visual.dataset.ov=(k%2===0)?'next':'clip';
+  alignRubyFloats(visual);paintManuRubyLayer(slot,visual);
+  halfVisualCache.set(visual,{signature,lines});
+ }else{lines=old.lines;if(rubies.length){alignRubyFloats(visual);paintManuRubyLayer(slot,visual)}}
+ // 選択の安全判定とキャレット位置はキャッシュの有無に関わらず毎回更新。
+ recordDisplayedRange(el,state);
  const {col,row}=displayPoint(lines,caretEnd);
  if(!focused||(start!==end&&!ime)||col>=10){cursor.style.display='none';return}
  const rootCss=getComputedStyle(document.documentElement);
@@ -927,7 +961,7 @@ function syncNativeVisual(el){
 function tapCaretIndex(el,clientX,clientY){
  if(el.id==='bookEditor'){
   const root=$('bookPreview');
-  const lines=layoutLines(el.value,bookRowLimit(el),!!current()?.kinsoku);
+  const lines=cachedBookLayout(el.value,bookRowLimit(el),!!current()?.kinsoku);
   const elements=[...root.querySelectorAll(':scope > .editor-line')];
   if(!elements.length)return 0;
   // 自動改行・約物・絵文字でも描画した実際の座標を使う。
@@ -1004,7 +1038,8 @@ function renderM(bCaret=null){const w=current(),parts=linePieces(w.text);pieceTe
    const cursor=document.createElement('span');cursor.className='native-caret';cursor.setAttribute('aria-hidden','true');
    slot.append(h,display,rubyLayer,cursor);return slot;
   }
-  return h};const a=makeHalf(page*2),b=makeHalf(page*2+1);const spine=document.createElement('div');spine.className='spine';spine.innerHTML='<svg class="head-mark" viewBox="0 0 40 20"><path d="M4 16Q20 -8 36 16" stroke-width="2.5"/></svg><svg class="foot-mark" viewBox="0 0 40 20"><path d="M4 3L20 17L36 3" stroke-width="2"/></svg><span class="spine-name"></span><span class="page-num"></span>';spine.querySelector('.spine-name').textContent=w.showTitle?w.title:'';spine.querySelector('.page-num').textContent=page+1;sheet.append(a,spine,b);root.append(sheet)}if(bCaret!=null){const[i,off]=locatePiece(bCaret);caretIn(halfEls[i],off)}if(nativeInPlace)for(const el of halfEls)syncNativeVisual(el)}
+  return h};const a=makeHalf(page*2),b=makeHalf(page*2+1);const spine=document.createElement('div');spine.className='spine';spine.innerHTML='<svg class="head-mark" viewBox="0 0 40 20"><path d="M4 16Q20 -8 36 16" stroke-width="2.5"/></svg><svg class="foot-mark" viewBox="0 0 40 20"><path d="M4 3L20 17L36 3" stroke-width="2"/></svg><span class="spine-name"></span><span class="page-num"></span>';spine.querySelector('.spine-name').textContent=w.showTitle?w.title:'';spine.querySelector('.page-num').textContent=page+1;sheet.append(a,spine,b);root.append(sheet)}if(bCaret!=null){const[i,off]=locatePiece(bCaret);caretIn(halfEls[i],off)}if(nativeInPlace)syncAllHalfVisuals()}
+function syncAllHalfVisuals(){let origin=0;for(let i=0;i<halfEls.length;i++){syncNativeVisual(halfEls[i],i,origin);origin+=pieceTexts[i].length;}}
 function renderBook(bCaret=null){
  const w=current(),box=$('bookEditor');
  if(nativeInPlace){
@@ -1026,7 +1061,7 @@ function sizeBookToText(el,text){
  if(!nativeInPlace||el?.tagName!=='TEXTAREA')return;
  const surface=$('bookSurface'),preview=$('bookPreview');if(!surface||!preview)return;
  const line=parseFloat(getComputedStyle(preview).lineHeight)||35;
- const lines=layoutLines(text,bookRowLimit(el),!!current()?.kinsoku);
+ const lines=cachedBookLayout(text,bookRowLimit(el),!!current()?.kinsoku);
  const min=activeStyle==='bunko'?390:500;
  const width=Math.max(min,Math.ceil((lines.length+3)*line));
  surface.style.width=width+'px';preview.style.width=width+'px';
@@ -1041,10 +1076,15 @@ function ensureBookHandles(){
   const h=document.createElement('span');h.className='book-handle';h.dataset.edge=edge;h.setAttribute('aria-hidden','true');surface.append(h);
   let drag=null;
   h.addEventListener('touchstart',e=>e.preventDefault(),{passive:false});
-  h.addEventListener('pointerdown',e=>{e.preventDefault();e.stopPropagation();drag={id:e.pointerId};try{h.setPointerCapture(e.pointerId)}catch(_){}});
+  h.addEventListener('pointerdown',e=>{
+   e.preventDefault();e.stopPropagation();
+   const t=$('bookEditor');if(!t||document.activeElement!==t||nativeComposing.has(t)||nativePending.has(t)||t.selectionStart===t.selectionEnd)return;
+   t._kotoBeginHandleAdjustment?.();
+   drag={id:e.pointerId,value:t.value};try{h.setPointerCapture(e.pointerId)}catch(_){}
+  });
   h.addEventListener('pointermove',e=>{
    if(!drag||drag.id!==e.pointerId)return;
-   const t=$('bookEditor');if(!t)return;
+   const t=$('bookEditor');if(!t||document.activeElement!==t||t.value!==drag.value||nativeComposing.has(t)||nativePending.has(t))return;
    const s0=t.selectionStart,s1=t.selectionEnd;
    // 指で隠れないよう、ハンドルが付いている文字を指の少し奥に合わせる。
    const idx=tapCaretIndex(t,e.clientX,e.clientY+(edge==='start'?18:-18));
@@ -1053,7 +1093,10 @@ function ensureBookHandles(){
    a=Math.max(0,a);b=Math.min(t.value.length,b);
    if(b>a&&(a!==s0||b!==s1)){try{t.setSelectionRange(a,b)}catch(_){return}rememberNativeRange(t);syncBookPreview()}
   });
-  const fin=e=>{if(drag&&drag.id===e.pointerId){drag=null;try{h.releasePointerCapture(e.pointerId)}catch(_){}}};
+  const fin=e=>{if(drag&&drag.id===e.pointerId){
+   drag=null;try{h.releasePointerCapture(e.pointerId)}catch(_){}
+   const t=$('bookEditor');if(t&&document.activeElement===t){t._kotoBeginHandleAdjustment?.();refreshAdjustedNativeRange(t)}
+  }};
   h.addEventListener('pointerup',fin);h.addEventListener('pointercancel',fin);
   return h;
  });
@@ -1082,13 +1125,14 @@ function syncBookPreview(){
  if(!nativeInPlace)return;
  const book=$('bookEditor'),preview=$('bookPreview'),w=current();if(!preview||!w)return;
  const state=imeDisplay(book),cs=getComputedStyle(preview),rows=bookRowLimit(book);
- const layout=layoutLines(state.shown,rows,!!w.kinsoku);
- preview.replaceChildren(makeNativeVisualLines(state.shown,state.visualStart,state.visualEnd,rubiesDuringComposition(book,state.shown,0,w.rubies),0,rows,!!w.kinsoku));
+ const layout=cachedBookLayout(state.shown,rows,!!w.kinsoku);
+ makeNativeVisualLines(state.shown,state.visualStart,state.visualEnd,rubiesDuringComposition(book,state.shown,0,w.rubies),0,rows,!!w.kinsoku,preview,layout);
  preview.style.setProperty('--book-line-height',cs.lineHeight);
  preview.classList.toggle('composing',nativeComposing.has(book));
  preview.style.height=(activeStyle==='bunko'?570:490)+'px';
  alignRubyFloats(preview);
  updateBookHandles(state,layout,rows,preview);
+ recordDisplayedRange(book,state);
  const caret=$('bookCaret');if(!caret)return;
  const {col,row}=displayPoint(layout,state.caretEnd,rows);
  if(!state.focused||(state.start!==state.end&&!state.ime)){
@@ -1136,6 +1180,36 @@ function selectedTextInfo(){
   return{text:old.base,start:old.start,end:old.end};
  return null;
 }
+// v1.2y: 選択色は textarea の範囲を反映する。IME の変換色とは区別する。
+function recordDisplayedRange(el,state){
+ if(!state.focused||state.ime||nativeComposing.has(el)){displayedNativeRange.delete(el);return}
+ displayedNativeRange.set(el,{value:el.value,start:state.start,end:state.end});
+}
+function refreshAdjustedNativeRange(el){
+ if(!el?.isConnected||document.activeElement!==el||nativeComposing.has(el)||nativePending.has(el))return;
+ const old=displayedNativeRange.get(el),a=el.selectionStart,b=el.selectionEnd;
+ // キャレット移動だけなら従来の処理に任せる。選択範囲の差分だけ更新する。
+ if((a===b&&(!old||old.start===old.end))||(old&&old.value===el.value&&old.start===a&&old.end===b))return;
+ if(a===b)rememberedNativeSelection=null;else rememberNativeRange(el);
+ syncNativeVisual(el);
+}
+// WebKit の選択通知が遅れていても、表示と違う範囲への編集を開始しない。
+function guardDisplayedSelection(el,e){
+ if(e.defaultPrevented||!e.cancelable||e.isComposing||e.keyCode===229||nativeComposing.has(el)||nativePending.has(el)||document.activeElement!==el)return;
+ if(e.type==='keydown'&&!['Backspace','Delete'].includes(e.key))return;
+ if(e.type==='beforeinput'&&!/^(delete|insert)/.test(e.inputType||''))return;
+ const old=displayedNativeRange.get(el);
+ if(!old||old.value!==el.value||(old.start===old.end&&el.selectionStart===el.selectionEnd))return;
+ if(old.start===el.selectionStart&&old.end===el.selectionEnd)return;
+ e.preventDefault();e.stopImmediatePropagation();
+ if(el.selectionStart===el.selectionEnd)rememberedNativeSelection=null;else rememberNativeRange(el);
+ syncNativeVisual(el);
+ say('選択範囲が変わったため編集を中止したよ。範囲を確認してね');
+}
+document.addEventListener('selectionchange',()=>{
+ const el=document.activeElement;
+ if(el?.tagName==='TEXTAREA'&&(el.classList.contains('half')||el.id==='bookEditor'))refreshAdjustedNativeRange(el);
+});
 function rememberNativeRange(el){
  if(!nativeInPlace||el?.tagName!=='TEXTAREA'||!(el.classList.contains('half')||el.id==='bookEditor'))return;
  const begin=el.selectionStart,end=el.selectionEnd;
@@ -1296,9 +1370,11 @@ function nativeChangeFrom(el){
  if(parts.length===pieceTexts.length&&parts[k]===el.value&&locatePiece(caret,parts)[0]===k){
   // Same half retains focus, caret and native IME-owned DOM.
   pieceTexts=parts;
-  for(let i=0;i<parts.length;i++)if(i!==k&&halfEls[i]?.value!==parts[i])halfEls[i].value=parts[i];
-  for(const half of halfEls)syncNativeVisual(half);
-   kickAllRepaint();
+  const changed=[el];
+  for(let i=0;i<parts.length;i++)if(i!==k&&halfEls[i]?.value!==parts[i]){halfEls[i].value=parts[i];changed.push(halfEls[i]);}
+  syncAllHalfVisuals();
+  // 既存のスクロール補正は変更された入力欄に限って従来通り実行。
+  for(const half of changed)kickRepaint(half);
  }else{
   // Reflow only when characters actually cross a half/page boundary.
   renderM(caret);
@@ -1330,7 +1406,6 @@ function kickRepaint(el){
  requestAnimationFrame(run);
  setTimeout(run,120);
 }
-function kickAllRepaint(){for(const h of halfEls)if(h)kickRepaint(h)}
 function nativeQueue(el,delay=60){
  clearTimeout(nativePending.get(el));
  const timer=setTimeout(()=>{
@@ -1457,7 +1532,17 @@ function selectionRangeAdjusted(el,rec){
 function wireHalfTouchSelect(el){
  let press=null,lastTap=null,gen=0,sel=null;
  const touchy=e=>e.pointerType==='touch'||e.pointerType==='pen';
- const release=()=>{gen++;sel=null;lastTap=null;el._wordSelHold=0};
+ const release=()=>{gen++;el._kotoTapSerial=gen;sel=null;lastTap=null;el._wordSelHold=0};
+ const acceptAdjustedRange=()=>{
+  if(sel&&el.selectionStart!==el.selectionEnd&&(el.selectionStart!==sel.start||el.selectionEnd!==sel.end)){
+   release();el._kotoReleaseTap=null;el._kotoSkipSelectionClickUntil=performance.now()+1000;refreshAdjustedNativeRange(el);return true;
+  }
+  return false;
+ };
+ el.addEventListener('select',acceptAdjustedRange);
+ el.addEventListener('selectionchange',acceptAdjustedRange);
+ // ハンドルの操作が textarea に届く場合、古い復元タイマーを失効させる。
+ el.addEventListener('touchmove',()=>{if(sel){release();el._kotoReleaseTap=null;}},{passive:true});
  for(const ev of ['beforeinput','input','compositionstart','cut','paste','drop'])el.addEventListener(ev,release);
  el.addEventListener('keydown',e=>{if(e.key==='Backspace'||e.key==='Delete'||e.key==='Enter'||(e.key.length===1&&!e.metaKey&&!e.ctrlKey))release()});
  const wordAt=pos=>{
@@ -1488,8 +1573,10 @@ function wireHalfTouchSelect(el){
  const reapply=()=>{
   const r=sel;
   if(!r||!el.isConnected||r.gen!==gen||r.value!==el.value||nativeComposing.has(el))return;
-  if(el.selectionStart!==r.start||el.selectionEnd!==r.end||document.activeElement!==el){
-   try{el.focus({preventScroll:true});el.setSelectionRange(r.start,r.end)}catch(_){return}
+  if(document.activeElement!==el){release();return}
+  if(acceptAdjustedRange())return;
+  if(el.selectionStart!==r.start||el.selectionEnd!==r.end){
+   try{el.setSelectionRange(r.start,r.end)}catch(_){return}
    rememberNativeRange(el);syncNativeVisual(el);
   }
  };
@@ -1709,6 +1796,9 @@ function wireMouseSelection(surface,el,onBegin=()=>{}){
  },true);
 }
 function wireNative(el){
+ el.addEventListener('beforeinput',e=>guardDisplayedSelection(el,e),true);
+ el.addEventListener('keydown',e=>guardDisplayedSelection(el,e),true);
+ el.addEventListener('selectionchange',()=>refreshAdjustedNativeRange(el));
  wireTankPageScroll(el);
  if(el.classList.contains('half')){wireHalfTouchSelect(el);wireMouseSelection(el,el,()=>{el._wordSelHold=0;el._kotoReleaseTap=null;el._kotoSkipSelectionClickUntil=0})}
  el.addEventListener('scroll',()=>{if(el.classList.contains('half'))resetScroll(el)});
@@ -1723,7 +1813,8 @@ function wireNative(el){
   const down=touchDown;touchDown=null;
   if(!down||down.hadSelection||performance.now()-down.time>400||Math.hypot(down.x-e.clientX,down.y-e.clientY)>12)return;
   if(down.pan&&halfPanMoved(down.pan))return;
-  requestAnimationFrame(()=>{if(!down.pan||!halfPanMoved(down.pan))setCaretFromTap(el,e.clientX,e.clientY)});
+  const serial=el._kotoTapSerial;
+  requestAnimationFrame(()=>{if(serial===el._kotoTapSerial&&(!down.pan||!halfPanMoved(down.pan)))setCaretFromTap(el,e.clientX,e.clientY)});
  });
  el.addEventListener('click',e=>{
   const release=el._kotoReleaseTap;
@@ -1733,7 +1824,7 @@ function wireNative(el){
    syncNativeVisual(el);
    // Safariでは合成clickの直後にネイティブ範囲が復活する場合がある。
    requestAnimationFrame(()=>{
-    if(el.isConnected&&el._kotoTapSerial===release.serial&&!nativeComposing.has(el)&&!nativePending.has(el)&&!el._wordSelHold){
+    if(el.isConnected&&el._kotoTapSerial===release.serial&&!nativeComposing.has(el)&&!nativePending.has(el)&&!el._wordSelHold&&el.selectionStart===el.selectionEnd){
      try{el.setSelectionRange(release.index,release.index);syncNativeVisual(el)}catch(_){}
     }
    });
@@ -2252,6 +2343,18 @@ if(nativeInPlace){
   let bookSelectionDragClickUntil=0;
   // 選択の保護タイマーは「その選択操作」にだけ紐づける。次のタップで失効させる。
   const clearBookSelectionHold=()=>{bookSelectionEpoch++;lastSel=null;ignoreBookClick=false};
+  t._kotoBeginHandleAdjustment=()=>{
+   clearBookSelectionHold();lastBookTap=null;pendingBookTap=null;bookPress=null;
+   bookSelectionDragClickUntil=performance.now()+1000;
+  };
+  const acceptBookAdjustedRange=()=>{
+   if(lastSel&&t.selectionStart!==t.selectionEnd&&(t.selectionStart!==lastSel.start||t.selectionEnd!==lastSel.end)){
+    clearBookSelectionHold();refreshAdjustedNativeRange(t);return true;
+   }
+   return false;
+  };
+  t.addEventListener('select',acceptBookAdjustedRange);
+  t.addEventListener('selectionchange',acceptBookAdjustedRange);
   // iOSは遅延したfocus()だけではソフトキーボードを開かない場合がある。
   // 触り始めのユーザー操作内で先にフォーカスを確保する。
   const focusBookFromGesture=()=>{
@@ -2326,8 +2429,10 @@ if(nativeInPlace){
    if(!r||performance.now()-r.time>2000)return;
    // 編集後は同じ数値の位置でも「別の文字」になり得る。
    if(r.generation!==bookEditGeneration||r.value!==t.value){lastSel=null;return;}
-   if(t.selectionStart!==r.start||t.selectionEnd!==r.end||document.activeElement!==t){
-    try{t.focus({preventScroll:true});t.setSelectionRange(r.start,r.end)}catch(_){return}
+   if(document.activeElement!==t){clearBookSelectionHold();return}
+   if(acceptBookAdjustedRange())return;
+   if(t.selectionStart!==r.start||t.selectionEnd!==r.end){
+    try{t.setSelectionRange(r.start,r.end)}catch(_){return}
     rememberNativeRange(t);syncBookPreview();
    }
   };
@@ -2395,6 +2500,7 @@ if(nativeInPlace){
    if(e.pointerType!=='touch'&&e.pointerType!=='pen')return;
    lastTouchBookUp=performance.now();
    if(lastSel){
+    if(acceptBookAdjustedRange())return;
     // blur→focusの往復はiPhoneでキーボードを閉じることがあるため禁止。
     // touchstartから維持しているフォーカスと選択範囲をそのまま使う。
     if(document.activeElement!==t)focusBookFromGesture();
@@ -2626,7 +2732,7 @@ function initViewControls(){
   root.setProperty('--rg',`${12*s}px`);
   root.setProperty('--gutter',`${43*s}px`);
   if(typeof activeStyle!=='undefined'&&activeStyle==='manu'&&!nativeComposing.size){
-   requestAnimationFrame(()=>{for(const half of halfEls)syncNativeVisual(half)});
+   requestAnimationFrame(syncAllHalfVisuals);
   }else if(typeof activeStyle!=='undefined'&&activeStyle!=='manu'){
    requestAnimationFrame(()=>{const pv=$('bookPreview');if(pv)alignRubyFloats(pv)});
    setTimeout(()=>{const pv=$('bookPreview');if(pv&&activeStyle!=='manu')alignRubyFloats(pv)},160);
