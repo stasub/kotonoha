@@ -344,12 +344,18 @@ html{scroll-padding-top:64px}
 @media screen and (pointer:coarse){
  html:has(#manuView:not([hidden])),.paper-viewport:has(#manuView:not([hidden])){overscroll-behavior-x:none}
 }
+/* v1.2ac: 変換中に半面の外へ出る文字を補助表示。紙面の高さ・幅には関与しない。 */
+#imeContinuation{position:fixed;z-index:70;pointer-events:none;max-width:calc(100vw - 24px);width:max-content;box-sizing:border-box;padding:7px 12px;background:#fffdf8;border:1px solid var(--border);border-radius:8px;box-shadow:0 2px 8px #0002;color:var(--text);font-size:16px;line-height:1.45;overflow-wrap:anywhere;white-space:pre-wrap;max-height:90px;overflow:hidden}
+#imeContinuation[hidden]{display:none!important}
+#imeContinuation small{display:block;color:var(--muted);font-size:11px}
+#imeContinuation span{box-shadow:inset 0 -2px #2f6fe4}
+@media print{#imeContinuation{display:none!important}}
 </style>
 </head>
 <body>
 <header class="topbar">
   <div class="brand"><span class="brand-mark">文</span><span><strong>ことのは帖</strong><small>小説を書く、小さな書斎</small></span></div>
-  <div class="top-actions"><span class="trial-tag">スマホ語句選択修正 v1.2ab</span><button type="button" id="cloudOpen" class="subtle" title="クラウド同期を設定">☁ 同期を設定</button><button type="button" id="cloudSyncNow" class="subtle" title="画面を再読み込みせず同期">↻ 今すぐ同期</button><span id="cloudStatus" class="save-status" aria-live="polite">クラウド未接続</span><span id="saveState" class="save-status" aria-live="polite">保存準備中</span><button id="backupTop" class="subtle" title="全作品をバックアップ">バックアップ</button></div>
+  <div class="top-actions"><span class="trial-tag">入力安定化 v1.2ac</span><button type="button" id="cloudOpen" class="subtle" title="クラウド同期を設定">☁ 同期を設定</button><button type="button" id="cloudSyncNow" class="subtle" title="画面を再読み込みせず同期">↻ 今すぐ同期</button><span id="cloudStatus" class="save-status" aria-live="polite">クラウド未接続</span><span id="saveState" class="save-status" aria-live="polite">保存準備中</span><button id="backupTop" class="subtle" title="全作品をバックアップ">バックアップ</button></div>
 </header>
 <div class="notice" id="safetyBanner"><strong>大事な原稿はまだ入力しないでね。</strong> この版は暗号化同期の検証用です。端末内データは暗号化されません。本番原稿はまだ入力しないでね。<button id="noticeClose" title="この案内を閉じる" aria-label="案内を閉じる">×</button></div>
 <div class="app-layout">
@@ -902,6 +908,34 @@ function paintManuRubyLayer(slot,visual){
  }
 }
 const halfVisualCache=new WeakMap();
+// 補助表示は確定前だけ。別ページの確定本文や入力欄を上書きしない。
+let continuationOwner=null;
+function hideImeContinuation(el){
+ if(el&&continuationOwner!==el)return;
+ const box=$('imeContinuation');if(box)box.hidden=true;
+ continuationOwner=null;
+}
+function positionImeContinuation(){
+ const box=$('imeContinuation');if(!box||box.hidden)return;
+ const vv=window.visualViewport;
+ box.style.left=((vv?.offsetLeft||0)+12)+'px';
+ box.style.top=((vv?.offsetTop||0)+12)+'px';
+ box.style.maxWidth=Math.max(80,(vv?.width||window.innerWidth)-24)+'px';
+}
+function showImeContinuation(el,state,lines,marking,k){
+ if(!marking||!state.focused||lines.length<=10){hideImeContinuation(el);return}
+ const overflowStart=lines[10].start;
+ // 隠れた変換対象がなければ表示不要。確定済みの後続文字は含めない。
+ const start=Math.max(overflowStart,state.visualStart),end=state.visualEnd;
+ if(end<=start){hideImeContinuation(el);return}
+ let box=$('imeContinuation');
+ if(!box){box=document.createElement('div');box.id='imeContinuation';box.hidden=true;box.setAttribute('aria-hidden','true');box.append(document.createElement('small'),document.createElement('span'));document.body.append(box)}
+ box.firstChild.textContent=k%2===0?'次の半面へ続く変換中の文字':'次のページへ続く変換中の文字';
+ box.lastChild.textContent=state.shown.slice(start,end);
+ continuationOwner=el;box.hidden=false;positionImeContinuation();
+}
+window.visualViewport?.addEventListener('resize',positionImeContinuation,{passive:true});
+window.visualViewport?.addEventListener('scroll',positionImeContinuation,{passive:true});
 function syncNativeVisual(el,knownIndex=null,knownOrigin=null){
  if(!el?.isConnected)return;
  if(el.id==='bookEditor'){syncBookPreview();return}
@@ -941,6 +975,7 @@ function syncNativeVisual(el,knownIndex=null,knownOrigin=null){
  }else{lines=old.lines;if(rubies.length){alignRubyFloats(visual);paintManuRubyLayer(slot,visual)}}
  // 選択の安全判定とキャレット位置はキャッシュの有無に関わらず毎回更新。
  recordDisplayedRange(el,state);
+ showImeContinuation(el,{...state,visualStart,visualEnd},lines,marking,k);
  const {col,row}=displayPoint(lines,caretEnd);
  if(!focused||(start!==end&&!ime)||col>=10){cursor.style.display='none';return}
  const rootCss=getComputedStyle(document.documentElement);
@@ -980,7 +1015,7 @@ function tapCaretIndex(el,clientX,clientY){
   }
   return displayIndex(lines,col,row);
  }
- const b=el.getBoundingClientRect(),css=getComputedStyle(document.documentElement);
+ const b=(el.closest('.half-slot')?.querySelector('.native-visual')||el).getBoundingClientRect(),css=getComputedStyle(document.documentElement);
  const cell=parseFloat(css.getPropertyValue('--cell'))||26,step=parseFloat(css.getPropertyValue('--step'))||30,pitch=step+(parseFloat(css.getPropertyValue('--rg'))||14);
  /* Manuscript coordinates are now actual, zoomed CSS pixels (not CSS zoom). */
  const scale=1;
@@ -1030,7 +1065,7 @@ function setCaretFromTap(el,x,y){
  try{el.focus({preventScroll:true});el.setSelectionRange(idx,idx)}catch(e){return}
  rememberedNativeSelection=null;syncNativeVisual(el);
 }
-function renderM(bCaret=null){const w=current(),parts=linePieces(w.text);pieceTexts=parts;halfEls=[];const root=$('manuView');root.replaceChildren();root.classList.toggle('manu-horizontal',w.horizontal);for(let page=0;page<parts.length/2;page++){const sheet=document.createElement('div');sheet.className='manu-sheet';const makeHalf=(i)=>{const h=document.createElement(nativeInPlace?'textarea':'div');h.className='half';if(!nativeInPlace)h.contentEditable='true';h.spellcheck=false;h.dataset.piece=i;h.setAttribute('role','textbox');h.setAttribute('aria-multiline','true');h.setAttribute('aria-label',`原稿用紙 ${page+1}枚目の${i%2===0?'右':'左'}半面`);if(nativeInPlace){h.value=parts[i];h.wrap='soft';h.autocomplete='off';h.autocorrect='off';h.autocapitalize='off';wireNative(h)}else{let at=0;for(let j=0;j<i;j++)at+=parts[j].length;h.append(richLines(parts[i],w.rubies,at));wireEditor(h)}halfEls[i]=h;
+function renderM(bCaret=null){hideImeContinuation();const w=current(),parts=linePieces(w.text);pieceTexts=parts;halfEls=[];const root=$('manuView');root.replaceChildren();root.classList.toggle('manu-horizontal',w.horizontal);for(let page=0;page<parts.length/2;page++){const sheet=document.createElement('div');sheet.className='manu-sheet';const makeHalf=(i)=>{const h=document.createElement(nativeInPlace?'textarea':'div');h.className='half';if(!nativeInPlace)h.contentEditable='true';h.spellcheck=false;h.dataset.piece=i;h.setAttribute('role','textbox');h.setAttribute('aria-multiline','true');h.setAttribute('aria-label',`原稿用紙 ${page+1}枚目の${i%2===0?'右':'左'}半面`);if(nativeInPlace){h.value=parts[i];h.wrap='soft';h.autocomplete='off';h.autocorrect='off';h.autocapitalize='off';wireNative(h)}else{let at=0;for(let j=0;j<i;j++)at+=parts[j].length;h.append(richLines(parts[i],w.rubies,at));wireEditor(h)}halfEls[i]=h;
   if(nativeInPlace){
    const slot=document.createElement('div');slot.className='half-slot';
    const display=document.createElement('div');display.className='native-visual';display.setAttribute('aria-hidden','true');
@@ -1171,7 +1206,7 @@ function revealBookStart(){
  requestAnimationFrame(()=>{view.scrollLeft=Math.max(0,view.scrollWidth-view.clientWidth)});
 }
 function renderSettings(){const w=current();$('workTitle').value=w.title;$('horizontal').checked=w.horizontal;$('showGutterTitle').checked=w.showTitle;$('kinsoku').checked=w.kinsoku;$('manuView').hidden=activeStyle!=='manu';$('bookView').hidden=activeStyle==='manu';$('horizontalOption').hidden=activeStyle!=='manu';$('titleOption').hidden=activeStyle!=='manu';document.body.classList.toggle('kinsoku-on',w.kinsoku);$('bookView').className='book-view '+(activeStyle==='bunko'?'bunko':'tank');document.querySelectorAll('.mode').forEach(e=>e.classList.toggle('active',e.dataset.style===activeStyle));$('editHelp').textContent=activeStyle==='manu'?'原稿用紙のマス目に直接入力（組版は試作段階）':activeStyle==='tank'?'単行本風の縦書き編集（ダブルタップで語句選択）':'文庫本風の縦書き編集（ダブルタップで語句選択）';$('noteText').value=noteMode==='work'?w.note:globalNote;$('noteLabel').textContent=noteMode==='work'?'この作品の設定やアイデア':'どの作品にも属さないアイデア';updateStats();renderRubyList()}
-function renderAll(caret=null){if(!current())return;renderBusy=true;renderSettings();if(activeStyle==='manu')renderM(caret);else renderBook(caret);renderBusy=false;ensureBodyHistory(current());updateBodyUndoButtons()}
+function renderAll(caret=null){if(!current())return;hideImeContinuation();renderBusy=true;renderSettings();if(activeStyle==='manu')renderM(caret);else renderBook(caret);renderBusy=false;ensureBodyHistory(current());updateBodyUndoButtons()}
 function selectedTextInfo(){
  const off=getSelectionOffsets(),w=current();if(!w)return null;
  if(off&&off.start!==off.end){const text=w.text.slice(off.start,off.end);if(text)return{text,start:off.start,end:off.end}}
@@ -1188,8 +1223,9 @@ function recordDisplayedRange(el,state){
 function refreshAdjustedNativeRange(el){
  if(!el?.isConnected||document.activeElement!==el||nativeComposing.has(el)||nativePending.has(el))return;
  const old=displayedNativeRange.get(el),a=el.selectionStart,b=el.selectionEnd;
- // キャレット移動だけなら従来の処理に任せる。選択範囲の差分だけ更新する。
- if((a===b&&(!old||old.start===old.end))||(old&&old.value===el.value&&old.start===a&&old.end===b))return;
+ // 選択だけでなく、折り畳まれたキャレットの変化も表示へ反映する。
+ if(old&&old.value===el.value&&old.start===a&&old.end===b)return;
+ if(!old&&a===b)return;
  if(a===b)rememberedNativeSelection=null;else rememberNativeRange(el);
  syncNativeVisual(el);
 }
@@ -1199,12 +1235,12 @@ function guardDisplayedSelection(el,e){
  if(e.type==='keydown'&&!['Backspace','Delete'].includes(e.key))return;
  if(e.type==='beforeinput'&&!/^(delete|insert)/.test(e.inputType||''))return;
  const old=displayedNativeRange.get(el);
- if(!old||old.value!==el.value||(old.start===old.end&&el.selectionStart===el.selectionEnd))return;
+ if(!old||old.value!==el.value)return;
  if(old.start===el.selectionStart&&old.end===el.selectionEnd)return;
  e.preventDefault();e.stopImmediatePropagation();
  if(el.selectionStart===el.selectionEnd)rememberedNativeSelection=null;else rememberNativeRange(el);
  syncNativeVisual(el);
- say('選択範囲が変わったため編集を中止したよ。範囲を確認してね');
+ say('入力位置・選択範囲が変わったため編集を中止したよ。位置を確認してね');
 }
 document.addEventListener('selectionchange',()=>{
  const el=document.activeElement;
@@ -1405,8 +1441,8 @@ function nativeChangeFrom(el){
   // 既存のスクロール補正は変更された入力欄に限って従来通り実行。
   for(const half of changed)kickRepaint(half);
  }else{
-  // 削除による半面間の繰り上がりだけでは全ページを再生成しない。
-  if(d.newLen!==0||d.oldLen===0||!reuseManuAfterDelete(parts,caret,el))renderM(caret);
+  // 確定済み挿入でも同じ枚数なら入力欄を再利用。変換中には呼ばない。
+  if(!reuseManuAfterDelete(parts,caret,el))renderM(caret);
  }
 }
 /* iOS WebKitの縦書きtextareaは、削除後に文字が消えたまま描画されず古い見た目が残ることがある。
@@ -1594,7 +1630,7 @@ function tapEventTime(e){return Number.isFinite(e.timeStamp)&&e.timeStamp>=0?e.t
 function wireHalfTouchSelect(el){
  let press=null,lastTap=null,gen=0,sel=null;
  const touchy=e=>e.pointerType==='touch'||e.pointerType==='pen';
- const release=()=>{gen++;el._kotoTapSerial=gen;sel=null;lastTap=null;el._wordSelHold=0};
+ const release=()=>{gen++;el._kotoTapSerial=gen;sel=null;lastTap=null;el._wordSelHold=0;el._kotoReleaseTap=null;el._kotoSkipSelectionClickUntil=0};
  const acceptAdjustedRange=()=>{
   if(sel&&el.selectionStart!==el.selectionEnd&&(el.selectionStart!==sel.start||el.selectionEnd!==sel.end)){
    release();el._kotoReleaseTap=null;el._kotoSkipSelectionClickUntil=performance.now()+1000;refreshAdjustedNativeRange(el);return true;
@@ -1715,7 +1751,10 @@ function wireHalfTouchSelect(el){
   lastTap={time:now,x:e.clientX,y:e.clientY,index:rec.index,count:1};
   // pointerup が無い場合も短い指のタップでカーソルを置く。
   if(!nativeComposing.has(el)&&!nativePending.has(el)){
-   try{if(document.activeElement!==el)el.focus({preventScroll:true});el.setSelectionRange(rec.caret,rec.caret);rememberedNativeSelection=null;syncNativeVisual(el)}catch(_){}
+   try{if(document.activeElement!==el)el.focus({preventScroll:true});el.setSelectionRange(rec.caret,rec.caret);rememberedNativeSelection=null;syncNativeVisual(el);
+    // 合成click時にキーボード出現後の座標で再計算しない。
+    el._kotoReleaseTap={index:rec.caret,time:performance.now(),serial:gen};
+   }catch(_){}
   }
  };
  wireTouchTapCompletion(el,beginHalf,finishHalf,cancelHalfPress,moveHalf);
@@ -1878,7 +1917,7 @@ function wireNative(el){
  });
  el.addEventListener('click',e=>{
   const release=el._kotoReleaseTap;
-  if(release&&performance.now()-release.time<650){
+  if(release&&release.serial===el._kotoTapSerial&&!nativeComposing.has(el)&&!nativePending.has(el)&&performance.now()-release.time<650){
    el._kotoReleaseTap=null;
    try{el.setSelectionRange(release.index,release.index);rememberedNativeSelection=null}catch(_){}
    syncNativeVisual(el);
@@ -1916,16 +1955,19 @@ function wireNative(el){
   if(el.classList.contains('half')&&(!t||t.moved||halfPanMoved(t.pan)||e.touches.length))return;
   rememberNativeRange(el);kickRepaint(el);requestAnimationFrame(()=>{rememberNativeRange(el);syncNativeVisual(el)});
  },{passive:true});
- el.addEventListener('compositionstart',()=>{
+ const beginNativeComposition=()=>{
+  if(nativeComposing.has(el)&&nativeImePreview.has(el))return;
   nativeImePreview.set(el,{base:el.value,start:el.selectionStart,end:el.selectionEnd,data:''});
   nativeComposing.add(el);
   clearTimeout(nativePending.get(el));nativePending.delete(el);
   syncNativeVisual(el);
- });
+ };
+ el.addEventListener('compositionstart',beginNativeComposition);
  el.addEventListener('compositionupdate',e=>{
   const ime=nativeImePreview.get(el);
   if(ime&&typeof e.data==='string')ime.data=e.data;
   syncNativeVisual(el);
+  requestAnimationFrame(()=>{if(el.isConnected&&nativeImePreview.get(el)===ime&&nativeComposing.has(el))syncNativeVisual(el)});
  });
  el.addEventListener('compositionend',e=>{
   const ime=nativeImePreview.get(el);
@@ -1940,7 +1982,7 @@ function wireNative(el){
    // (‼︎や⁇などの約物の後ろで空白が入らなくなるのを防ぐ)
    if(nativeComposing.has(el)&&!e.isComposing&&e.inputType&&e.inputType!=='insertCompositionText'&&e.inputType!=='deleteCompositionText')nativeComposing.delete(el);
    const ime=nativeImePreview.get(el);
-   if(ime&&(nativeComposing.has(el)||e.isComposing)&&!ime.data&&typeof e.data==='string')ime.data=e.data;
+   if(ime&&(nativeComposing.has(el)||e.isComposing)&&typeof e.data==='string'&&e.inputType==='insertCompositionText')ime.data=e.data;
    if(ime&&!nativeComposing.has(el)&&!e.isComposing&&el.value!==ime.base)nativeImePreview.delete(el);
    syncNativeVisual(el);
    if(nativeComposing.has(el)||e.isComposing||e.inputType==='insertCompositionText'||e.inputType==='deleteCompositionText')return;
@@ -1951,6 +1993,7 @@ function wireNative(el){
    if(e.inputType==='historyUndo'||e.inputType==='historyRedo'){
     e.preventDefault();if(!nativeComposing.has(el))bodyUndoOrRedo(e.inputType==='historyRedo');return;
    }
+   if((e.isComposing||e.inputType==='insertCompositionText'||e.inputType==='deleteCompositionText')&&!nativeComposing.has(el))beginNativeComposition();
    if(nativeComposing.has(el)&&!e.isComposing&&/^(insertText|insertFromPaste|insertLineBreak|insertParagraph|deleteContentBackward|deleteContentForward)$/.test(e.inputType||''))nativeComposing.delete(el);
    if(nativeComposing.has(el)||e.isComposing){
     const ime=nativeImePreview.get(el);
@@ -1968,6 +2011,7 @@ function wireNative(el){
    if((e.key==='Backspace'||e.key==='Delete')&&nativeBoundaryDelete(el,e.key==='Backspace'?'backward':'forward'))e.preventDefault();
  });
  el.addEventListener('blur',()=>{
+  hideImeContinuation(el);
   rememberNativeRange(el);
   if(el.id==='bookEditor')syncBookPreview()
   if(nativePending.has(el))nativeQueue(el,50);
@@ -2431,7 +2475,7 @@ if(nativeInPlace){
   // 次の文字を選択し直してしまうため、編集イベントで必ず無効化する。
   let bookEditGeneration=0;
   const endBookSelectionProtection=()=>{
-   bookEditGeneration++;
+   bookEditGeneration++;bookTouchSerial++;
    clearBookSelectionHold();
    lastBookTap=null;pendingBookTap=null;
   };
