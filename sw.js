@@ -1,13 +1,13 @@
 /* ことのは帖 PWA オフライン起動用 Service Worker
    静的ファイルだけをキャッシュします。原稿・メモ・バックアップはキャッシュしません。
    アプリ更新時は CACHE_VERSION を変更してください。 */
-const CACHE_VERSION = 'kotonoha-static-sync-2026-12-14-v12ac';
+const CACHE_VERSION = 'kotonoha-static-sync-2026-12-17-v12ad';
 const CACHE_PREFIX = 'kotonoha-static-';
 const ROOT = new URL('./', self.registration.scope);
 const ASSETS = [
   './',
   './index.html',
-  './cloud-sync.js?v=20261127-sync-v12q',
+  './cloud-sync.js?v=20261217-sync-v12ad',
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png',
@@ -59,7 +59,7 @@ self.addEventListener('fetch', event => {
 
   // 同期コードは必ずネットワークを優先。接続できないときだけ静的キャッシュを使う。
   // 古い修正がSafari内のキャッシュに残り続けることを避ける。
-  if (requestURL.pathname === new URL('./cloud-sync.js?v=20261127-sync-v12q', ROOT).pathname) {
+  if (requestURL.pathname === new URL('./cloud-sync.js?v=20261217-sync-v12ad', ROOT).pathname) {
     event.respondWith(fetch(request).then(response => {
       if (response.ok) {
         const copy=response.clone();

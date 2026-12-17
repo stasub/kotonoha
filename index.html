@@ -355,7 +355,7 @@ html{scroll-padding-top:64px}
 <body>
 <header class="topbar">
   <div class="brand"><span class="brand-mark">文</span><span><strong>ことのは帖</strong><small>小説を書く、小さな書斎</small></span></div>
-  <div class="top-actions"><span class="trial-tag">入力安定化 v1.2ac</span><button type="button" id="cloudOpen" class="subtle" title="クラウド同期を設定">☁ 同期を設定</button><button type="button" id="cloudSyncNow" class="subtle" title="画面を再読み込みせず同期">↻ 今すぐ同期</button><span id="cloudStatus" class="save-status" aria-live="polite">クラウド未接続</span><span id="saveState" class="save-status" aria-live="polite">保存準備中</span><button id="backupTop" class="subtle" title="全作品をバックアップ">バックアップ</button></div>
+  <div class="top-actions"><span class="trial-tag">省通信同期 v1.2ad</span><button type="button" id="cloudOpen" class="subtle" title="クラウド同期を設定">☁ 同期を設定</button><button type="button" id="cloudSyncNow" class="subtle" title="画面を再読み込みせず同期">↻ 今すぐ同期</button><span id="cloudStatus" class="save-status" aria-live="polite">クラウド未接続</span><span id="saveState" class="save-status" aria-live="polite">保存準備中</span><button id="backupTop" class="subtle" title="全作品をバックアップ">バックアップ</button></div>
 </header>
 <div class="notice" id="safetyBanner"><strong>大事な原稿はまだ入力しないでね。</strong> この版は暗号化同期の検証用です。端末内データは暗号化されません。本番原稿はまだ入力しないでね。<button id="noticeClose" title="この案内を閉じる" aria-label="案内を閉じる">×</button></div>
 <div class="app-layout">
@@ -432,6 +432,9 @@ html{scroll-padding-top:64px}
   <input id="cloudPassphrase" type="password" autocomplete="off" placeholder="忘れないように安全に保管してね" />
   <label style="display:flex;align-items:center;gap:7px"><input type="checkbox" id="cloudRemember" style="width:auto" /> この端末で暗号化鍵を24時間保持</label>
   <p style="font-size:12px">自分専用の端末のみ。最後にパスフレーズを入力した時から24時間。端末内に復号可能な鍵を保存するため、端末のロックを必ず使用してね。</p>
+  <label for="cloudMode">この端末のクラウド同期方法</label>
+  <select id="cloudMode"><option value="manual" selected>手動同期のみ（省通信）</option><option value="5">5分ごと（入力欄を離れている時）</option><option value="15">15分ごと（入力欄を離れている時）</option></select>
+  <p style="font-size:12px">端末内の自動保存は常に有効。手動同期では「今すぐ同期」を押した時、または明示的にログイン・同期開始した時に本文を送受信するよ。作品の削除時は従来通りクラウド確認を行う場合があるよ。認証・鍵確認・アプリ更新の通信は別途発生するよ。端末を切り替える前後に同期してね。</p>
   <div id="cloudDialogMessage" role="status" style="font-size:12px;line-height:1.5;color:#a04c3c"></div>
   <div class="dialog-footer" style="flex-wrap:wrap"><button type="button" id="cloudLock" class="secondary">今すぐロック</button><button type="button" id="cloudLogout" class="secondary">ログアウト</button><button type="button" id="cloudClose" class="secondary">閉じる</button><button type="button" id="cloudConnect" class="primary">ログイン・暗号化同期を開始</button></div>
   <p>同期の衝突時は原稿を自動で混ぜず、競合コピーを残すよ。端末の保存は暗号化されていないため、デバイス自体のロックと暗号化バックアップも必須。</p>
@@ -3134,6 +3137,6 @@ window.KotonohaBridge={
 init();
 
 </script>
-<script type="module" src="./cloud-sync.js?v=20261127-sync-v12q"></script>
+<script type="module" src="./cloud-sync.js?v=20261217-sync-v12ad"></script>
 </body>
 </html>

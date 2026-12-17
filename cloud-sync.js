@@ -3,12 +3,12 @@
  * - Firestore revision と transaction による同時更新検知
  * - 競合時はローカルの編集を別作品として退避し、黙って上書きしない
  * - 編集画面がフォーカス中の別端末データ取込は延期
- * - オフライン時は端末内IndexedDBに保存し、オンラインに戻ったら再試行
+ * - 端末内IndexedDBへの保存は独立。クラウドは手動または選択した間隔で同期
  * ※ IndexedDBは平文。ログイン認証はE2EEとは別の仕組み。秘密鍵をバックアップしないのでパスフレーズ紛失＝復号不可。
  */
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/13.2.0/firebase-app.js';
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut, setPersistence, browserLocalPersistence } from 'https://www.gstatic.com/firebasejs/13.2.0/firebase-auth.js';
-import { getFirestore, doc, collection, getDocFromServer, getDocsFromServer, onSnapshot, runTransaction, serverTimestamp } from 'https://www.gstatic.com/firebasejs/13.2.0/firebase-firestore.js';
+import { getFirestore, doc, collection, getDocFromServer, getDocsFromServer, runTransaction, serverTimestamp } from 'https://www.gstatic.com/firebasejs/13.2.0/firebase-firestore.js';
 
 const firebaseConfig = {
   apiKey: 'AIzaSyCo0R79jF3PzEUPEMlhY3W95EDWb4TJb-4',
@@ -31,20 +31,26 @@ let connecting = false;
 let connectStep = '';
 let lastErrorAt = 0;
 let connectionWatchdog = 0;
-const CONNECT_VERSION = '同期改善 v1.2q';
+const CONNECT_VERSION = '省通信同期 v1.2ad';
 let inProgress = false;
 let rerun = false;
-let syncTimer = 0;
 let activePoll = 0;
-let unsubscribe = null, expiryTimer = 0, expiresAt = 0;
+let expiryTimer = 0, expiresAt = 0;
+// Device-local setting. Safe default even when localStorage is unavailable.
+const MODE_SLOT='kotonoha-sync-mode-v12ad';
+const validMode=m=>['manual','5','15'].includes(m);
+let syncMode='manual';
+try{const m=localStorage.getItem(MODE_SLOT);if(validMode(m))syncMode=m;}catch{}
+let localSaveEpoch=0;
+const modeLabel=()=>syncMode==='manual'?'手動同期':`${syncMode}分ごとに同期`;
+function idleStatus(){status(lastSync?`☁ ${modeLabel()}・最終同期 ${lastSync}（変更未確認）`:`☁ ${modeLabel()}・未確認`);}
 let stopping = false, restoring = false, restorePending = false;
 let lockEpoch=0;
-let lastSync = '', retryTimer = 0;
+let lastSync = '';
 const KEY_SLOT = 'trusted-key-v12q';
 const TTL = 24*60*60*1000;
 let skippedForFocus = false;
 let warningsDuringSync = false;
-const saveTimers = new Map();
 const b64 = raw => {
   const a = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
   let s = '';
@@ -212,9 +218,10 @@ async function syncAll(){
   if(expiresAt && Date.now()>=expiresAt){void lockSync(false);return;}
   if(!isActive())return;
   if(!navigator.onLine){status('オフライン：端末保存中',true);return;}
-  if(inProgress){rerun=true;return}
-  if(!B.syncReady()){status('端末保存・文字変換の完了待ち');scheduleRetry();return;}
-  inProgress=true;skippedForFocus=false;warningsDuringSync=false;status('☁ 同期中…');
+  if(inProgress)return;
+  if(!B.syncReady()||B.editableFocused()){status('入力確定・端末保存後に同期してね');return;}
+  const startEpoch=localSaveEpoch;
+  inProgress=true;rerun=false;skippedForFocus=false;warningsDuringSync=false;status('☁ 同期中…');
   try{
     const snap=await getDocsFromServer(collection(db,'users',user.uid,'works'));
     const remote=new Map(snap.docs.map(d=>[d.id,d]));
@@ -224,30 +231,31 @@ async function syncAll(){
       if(!B.syncReady()){skippedForFocus=true;status('端末保存・文字変換の完了待ち');break;}
       await reconcile(id,remote.get(id));
     }
-    if(isActive() && !skippedForFocus && !warningsDuringSync && !rerun){lastSync=new Date().toLocaleTimeString('ja-JP');status('☁ 同期済み '+lastSync);}
-    if(skippedForFocus && isActive() && !B.editableFocused())scheduleRetry();
+    if(isActive() && !warningsDuringSync){
+      if(!skippedForFocus && !rerun && B.syncReady() && localSaveEpoch===startEpoch){lastSync=new Date().toLocaleTimeString('ja-JP');status('☁ 同期済み '+lastSync);}
+      else status('☁ 同期未完了：入力・保存後に再度同期してね');
+    }
   }catch(e){report(e)}finally{
     inProgress=false;
-    if(rerun && isActive()){rerun=false;scheduleRetry();}
+    rerun=false;
   }
 }
-function scheduleRetry(){
-  clearTimeout(retryTimer);retryTimer=setTimeout(()=>{if(document.visibilityState==='visible')void syncAll()},5000);
+// Only a deliberate sync or the chosen visible-page interval reads works.
+// No collection listener, edit debounce, focus/online sync or automatic retry.
+function configurePoll(){
+  clearInterval(activePoll);activePoll=0;
+  if(syncMode==='manual'||!isActive())return;
+  activePoll=setInterval(()=>{
+    if(document.visibilityState==='visible' && navigator.onLine && B.syncReady() && !B.editableFocused())void syncAll();
+  },Number(syncMode)*60000);
 }
 function stopWatch(){
-  clearInterval(activePoll);clearTimeout(syncTimer);clearTimeout(retryTimer);clearTimeout(expiryTimer);
-  if(unsubscribe){unsubscribe();unsubscribe=null;}
-  for(const timer of saveTimers.values())clearTimeout(timer);saveTimers.clear();rerun=false;
+  clearInterval(activePoll);activePoll=0;clearTimeout(expiryTimer);
 }
 function startWatch(){
   stopWatch();
   if(expiresAt)expiryTimer=setTimeout(()=>void lockSync(false),Math.max(0,expiresAt-Date.now()));
-  // Listener is a notification only: all writes and imports still use the original server-read / revision logic.
-  unsubscribe=onSnapshot(collection(db,'users',user.uid,'works'),{includeMetadataChanges:true},snap=>{
-    if(snap.metadata.fromCache || snap.metadata.hasPendingWrites || !isActive())return;
-    clearTimeout(syncTimer);syncTimer=setTimeout(()=>{if(document.visibilityState==='visible')void syncAll()},600);
-  },e=>{console.warn('同期の変更通知',e);});
-  activePoll=setInterval(()=>{if(document.visibilityState==='visible')void syncAll()},120000);
+  configurePoll();
 }
 async function waitForBridge(){
   for(let i=0;i<100&&!B.ready();i++)await wait(100);
@@ -256,7 +264,7 @@ async function waitForBridge(){
 async function clearRemembered(){await B.deleteMeta(KEY_SLOT);}
 async function lockSync(logout=false){
   if(stopping)return;
-  stopping=true;lockEpoch++;restorePending=false;stopWatch();
+  stopping=true;lockEpoch++;restorePending=false;stopWatch();lastSync='';
   $('cloudLock').disabled=true;$('cloudLogout').disabled=true;$('cloudConnect').disabled=true;
   try{
     // An already-started transaction is allowed to finish; no new sync is started.
@@ -297,14 +305,14 @@ async function restoreSession(u){
     // Re-read to detect a manual lock from another tab while verification was pending.
     const latest=await B.readMeta(KEY_SLOT);
     if(!latest || latest.expiresAt!==saved.expiresAt || stopping || connecting || epoch!==lockEpoch || Date.now()>=saved.expiresAt || auth.currentUser?.uid!==u.uid)return;
-    user=u;key=saved.key;expiresAt=saved.expiresAt;restorePending=false;startWatch();void syncAll();
+    user=u;key=saved.key;expiresAt=saved.expiresAt;restorePending=false;startWatch();idleStatus();
   }catch(e){if(epoch===lockEpoch){restorePending=true;status('鍵の自動確認ができません。再同期またはパスフレーズを入力',true);console.warn(e);}}
   finally{restoring=false;}
 }
 function requestSync(id){
-  if(!isActive())return;
-  clearTimeout(saveTimers.get(id));
-  saveTimers.set(id,setTimeout(()=>{saveTimers.delete(id);syncAll()},1300));
+  // Local save remains independent; this event never starts network I/O.
+  localSaveEpoch++;
+  if(isActive()&&!inProgress)status('☁ クラウド変更未確認'+(lastSync?'・最終同期 '+lastSync:''));
 }
 async function beforeDelete(id){
   if(stopping || (expiresAt && Date.now()>=expiresAt)){status('暗号化鍵のロック処理中：削除を停止',true);return false;}
@@ -328,15 +336,25 @@ window.KotonohaCloud={active:isActive,beforeDelete,requestSync};
 
 $('cloudSyncNow').addEventListener('click',async()=>{
   if(connecting||restoring||stopping)return;
-  if(!isActive()){if(restorePending&&auth.currentUser){await restoreSession(auth.currentUser);if(isActive())return;} $('cloudOpen').click();return;}
+  if(!isActive()){if(restorePending&&auth.currentUser)await restoreSession(auth.currentUser);if(!isActive()){$('cloudOpen').click();return;}}
   // A deliberate tap ends focus, but never force a blur during IME finalization.
   if(B.syncReady() && B.editableFocused())document.activeElement?.blur();
   await wait(500);
   if(!isActive())return;
-  if(!B.syncReady()||B.editableFocused()){status('入力確定・保存後に同期します');scheduleRetry();return;}
+  if(!B.syncReady()||B.editableFocused()){status('入力確定・端末保存後にもう一度同期してね');return;}
   await syncAll();
 });
 
+$('cloudMode').value=syncMode;
+$('cloudMode').addEventListener('change',()=>{
+  const m=$('cloudMode').value;
+  if(!validMode(m))return;
+  syncMode=m;
+  try{localStorage.setItem(MODE_SLOT,m);}
+  catch(e){B.notify('同期方法を端末に保存できなかったよ。次回起動は手動同期になるよ');}
+  configurePoll();
+  if(isActive()&&!inProgress)idleStatus();
+});
 $('cloudOpen').addEventListener('click',()=>{
   const u=auth.currentUser;
   if(u?.email)$('cloudEmail').value=u.email;
@@ -397,7 +415,7 @@ $('cloudConnect').addEventListener('click',async()=>{
     await waitForBridge();
     // Do not replace an active key/account while a previous sync is running.
     stopWatch();while(inProgress)await wait(100);
-    key=null;user=null;expiresAt=0;restorePending=false;
+    key=null;user=null;expiresAt=0;restorePending=false;lastSync='';
     await clearRemembered();
     if(!reuse){try{await setPersistence(auth,browserLocalPersistence)}catch(e){console.warn('ログイン状態を保持できません',e);}}
     const credential=reuse?{user:existing}:await signInWithEmailAndPassword(auth,email,pw);
@@ -437,14 +455,11 @@ window.addEventListener('kotonoha:notesaved',()=>requestSync(NOTE));
 function wake(){
   if(expiresAt && Date.now()>=expiresAt){void lockSync(false);return;}
   if(restorePending && auth.currentUser)void restoreSession(auth.currentUser);
-  else if(isActive())void syncAll();
+  // 認証・鍵の確認のみ。本文の自動取得はしない。
 }
 window.addEventListener('online',wake);
 window.addEventListener('focus',wake);
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')wake()});
-document.addEventListener('focusout',()=>{
-  if(skippedForFocus){setTimeout(()=>{if(!B.editableFocused())void syncAll()},500)}
-});
 onAuthStateChanged(auth,u=>{
   if(connecting||stopping)return;
   if(user && user.uid!==u?.uid){void lockSync(false);return;}
