@@ -350,12 +350,20 @@ html{scroll-padding-top:64px}
 #imeContinuation small{display:block;color:var(--muted);font-size:11px}
 #imeContinuation span{box-shadow:inset 0 -2px #2f6fe4}
 @media print{#imeContinuation{display:none!important}}
+/* v1.2ae: 原稿末尾の同期操作。固定フッターにせず、紙面やズーム領域の外へ配置。 */
+.sync-footer{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:center;margin:12px 0 0;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--white);min-width:0}
+.sync-footer-info{min-width:0;display:grid;grid-template-rows:32px 48px 16px;gap:2px}
+.sync-footer-info .save-status{display:block;min-width:0;min-height:0;line-height:16px;overflow:auto;overflow-wrap:anywhere;overscroll-behavior:contain}
+.sync-footer-time{font-size:10px;color:var(--muted);line-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#cloudSyncNowBottom{min-height:40px;padding:8px 10px}
+@media screen and (max-width:700px){.sync-footer{padding:8px;gap:6px}#cloudSyncNowBottom{padding:8px 6px}}
+@media print{.sync-footer{display:none!important}}
 </style>
 </head>
 <body>
 <header class="topbar">
   <div class="brand"><span class="brand-mark">文</span><span><strong>ことのは帖</strong><small>小説を書く、小さな書斎</small></span></div>
-  <div class="top-actions"><span class="trial-tag">省通信同期 v1.2ad</span><button type="button" id="cloudOpen" class="subtle" title="クラウド同期を設定">☁ 同期を設定</button><button type="button" id="cloudSyncNow" class="subtle" title="画面を再読み込みせず同期">↻ 今すぐ同期</button><span id="cloudStatus" class="save-status" aria-live="polite">クラウド未接続</span><span id="saveState" class="save-status" aria-live="polite">保存準備中</span><button id="backupTop" class="subtle" title="全作品をバックアップ">バックアップ</button></div>
+  <div class="top-actions"><span class="trial-tag">省通信同期 v1.2ae</span><button type="button" id="cloudOpen" class="subtle" title="クラウド同期を設定">☁ 同期を設定</button><button type="button" id="cloudSyncNow" class="subtle" title="画面を再読み込みせず同期">↻ 今すぐ同期</button><span id="cloudStatus" class="save-status" aria-live="polite">クラウド未接続</span><span id="saveState" class="save-status" aria-live="polite">保存準備中</span><button id="backupTop" class="subtle" title="全作品をバックアップ">バックアップ</button></div>
 </header>
 <div class="notice" id="safetyBanner"><strong>大事な原稿はまだ入力しないでね。</strong> この版は暗号化同期の検証用です。端末内データは暗号化されません。本番原稿はまだ入力しないでね。<button id="noticeClose" title="この案内を閉じる" aria-label="案内を閉じる">×</button></div>
 <div class="app-layout">
@@ -388,6 +396,14 @@ html{scroll-padding-top:64px}
     <div id="manuView" class="manu-pages"></div>
     <div id="bookView" class="book-view" hidden><div class="book-page"><div id="bookSurface" class="book-surface"><div id="bookEditor" class="book-editor" contenteditable="true" spellcheck="false" role="textbox" aria-label="作品本文" aria-multiline="true" data-placeholder="ここから物語を書き始めてね"></div></div></div></div>
   </section>
+  <div class="sync-footer" role="group" aria-label="原稿末尾の保存と同期">
+    <div class="sync-footer-info">
+      <span id="saveStateBottom" class="save-status">保存準備中</span>
+      <span id="cloudStatusBottom" class="save-status">クラウド未接続</span>
+      <span id="cloudLastSyncBottom" class="sync-footer-time">最終同期：未確認</span>
+    </div>
+    <button type="button" id="cloudSyncNowBottom" class="subtle" title="画面を再読み込みせず同期" aria-label="今すぐ同期（原稿末尾）">↻ 今すぐ同期</button>
+  </div>
   <div class="under-editor"><span class="keyhint">⌘ / Ctrl + S でバックアップ保存</span><span id="viewNote">※ 文字の配置や改ページは試作段階です。印刷結果も確認してね。</span></div>
 </main>
 <div id="notesSplitter" class="panel-splitter" data-edge="notes" role="separator" tabindex="0" aria-label="メモ帳の幅を調整" aria-orientation="vertical" title="左右へドラッグして幅を変更（ダブルクリックで初期化）"><span>⋮</span></div>
@@ -483,7 +499,7 @@ const charLength=t=>{const text=String(t||'').replace(/\n/g,'');return plainGrap
 const jpDate=n=>new Date(n||Date.now()).toLocaleString('ja-JP',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
 const cleanName=n=>String(n||'無題').replace(/[\\/:*?"<>|]/g,'_').slice(0,60);
 function say(s){const e=$('toast');e.textContent=s;e.classList.add('show');clearTimeout(say.timer);say.timer=setTimeout(()=>e.classList.remove('show'),3000)}
-function setState(s,bad=false){const e=$('saveState');e.textContent=s;e.style.color=bad?'#b24335':'#5c7865'}
+function setState(s,bad=false){for(const id of ['saveState','saveStateBottom']){const e=$(id);if(e){e.textContent=s;e.style.color=bad?'#b24335':'#5c7865'}}}
 /* v1.2a: 保存失敗した変更が1件でも残れば、「保存済み」を表示しない。
    作品IDごとの世代を持ち、古い書き込みの完了で最新編集を保存済みと誤認しない。 */
 const pendingWorkSaves=new Set(),failedWorkSaves=new Set(),workSaveVersions=new Map(),activeWorkSavePromises=new Map();
@@ -3137,6 +3153,6 @@ window.KotonohaBridge={
 init();
 
 </script>
-<script type="module" src="./cloud-sync.js?v=20261217-sync-v12ad"></script>
+<script type="module" src="./cloud-sync.js?v=20261217-sync-v12ae"></script>
 </body>
 </html>

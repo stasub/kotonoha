@@ -31,8 +31,15 @@ let connecting = false;
 let connectStep = '';
 let lastErrorAt = 0;
 let connectionWatchdog = 0;
-const CONNECT_VERSION = '省通信同期 v1.2ad';
+const CONNECT_VERSION = '省通信同期 v1.2ae';
 let inProgress = false;
+let manualSyncPending = false;
+// Both entry points share the existing sync path, including its single-flight guard.
+function updateSyncButtons(){
+  for(const id of ['cloudSyncNow','cloudSyncNowBottom']){
+    const button=$(id);if(button)button.disabled=inProgress||manualSyncPending;
+  }
+}
 let rerun = false;
 let activePoll = 0;
 let expiryTimer = 0, expiresAt = 0;
@@ -64,7 +71,10 @@ const isActive = () => !!(user && key && B?.ready() && !stopping && auth.current
 const canReceive = () => B.syncReady() && !B.editableFocused();
 const status = (s,error=false)=>{
   if(error && inProgress)warningsDuringSync=true;
-  const el=$('cloudStatus');if(el){el.textContent=s;el.style.color=error?'#b24335':'#5c7865'}
+  for(const id of ['cloudStatus','cloudStatusBottom']){
+    const el=$(id);if(el){el.textContent=s;el.style.color=error?'#b24335':'#5c7865'}
+  }
+  const time=$('cloudLastSyncBottom');if(time)time.textContent='最終同期：'+(lastSync||'未確認');
   const box=$('cloudDialogMessage');if(box)box.textContent=error?s:'';
 };
 // ログイン中は背後のヘッダーだけでなく、ダイアログ内に処理状況を表示する。
@@ -221,7 +231,7 @@ async function syncAll(){
   if(inProgress)return;
   if(!B.syncReady()||B.editableFocused()){status('入力確定・端末保存後に同期してね');return;}
   const startEpoch=localSaveEpoch;
-  inProgress=true;rerun=false;skippedForFocus=false;warningsDuringSync=false;status('☁ 同期中…');
+  inProgress=true;updateSyncButtons();rerun=false;skippedForFocus=false;warningsDuringSync=false;status('☁ 同期中…');
   try{
     const snap=await getDocsFromServer(collection(db,'users',user.uid,'works'));
     const remote=new Map(snap.docs.map(d=>[d.id,d]));
@@ -237,6 +247,7 @@ async function syncAll(){
     }
   }catch(e){report(e)}finally{
     inProgress=false;
+    updateSyncButtons();
     rerun=false;
   }
 }
@@ -334,16 +345,21 @@ async function beforeDelete(id){
 }
 window.KotonohaCloud={active:isActive,beforeDelete,requestSync};
 
-$('cloudSyncNow').addEventListener('click',async()=>{
-  if(connecting||restoring||stopping)return;
-  if(!isActive()){if(restorePending&&auth.currentUser)await restoreSession(auth.currentUser);if(!isActive()){$('cloudOpen').click();return;}}
-  // A deliberate tap ends focus, but never force a blur during IME finalization.
-  if(B.syncReady() && B.editableFocused())document.activeElement?.blur();
-  await wait(500);
-  if(!isActive())return;
-  if(!B.syncReady()||B.editableFocused()){status('入力確定・端末保存後にもう一度同期してね');return;}
-  await syncAll();
-});
+async function manualSync(){
+  if(connecting||restoring||stopping||inProgress||manualSyncPending)return;
+  manualSyncPending=true;updateSyncButtons();
+  try{
+    if(!isActive()){if(restorePending&&auth.currentUser)await restoreSession(auth.currentUser);if(!isActive()){$('cloudOpen').click();return;}}
+    // A deliberate tap ends focus, but never force a blur during IME finalization.
+    if(B.syncReady() && B.editableFocused())document.activeElement?.blur();
+    await wait(500);
+    if(!isActive())return;
+    if(!B.syncReady()||B.editableFocused()){status('入力確定・端末保存後にもう一度同期してね');return;}
+    await syncAll();
+  }finally{manualSyncPending=false;updateSyncButtons();}
+}
+$('cloudSyncNow').addEventListener('click',manualSync);
+$('cloudSyncNowBottom')?.addEventListener('click',manualSync);
 
 $('cloudMode').value=syncMode;
 $('cloudMode').addEventListener('change',()=>{
